@@ -1,0 +1,1875 @@
+"""Standalone OptiX renderer GUI: select CSV, preview, render, pause and stop."""
+from __future__ import annotations
+
+import ctypes
+import csv
+import json
+import math
+import os
+import queue
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import tkinter as tk
+from pathlib import Path
+from tkinter import colorchooser, filedialog, messagebox, ttk
+
+from PIL import Image, ImageTk
+
+from particle_cache import prepare_particle_cache
+
+FROZEN = bool(getattr(sys, "frozen", False))
+APP_DIR = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parents[1]
+PORTABLE_LAYOUT = FROZEN and (APP_DIR / "bin" / "dm3dscatter_win.exe").exists()
+if PORTABLE_LAYOUT:
+    # Installed/portable RIOptiX layout.  All mandatory runtime files live
+    # beside the GUI, so this folder can be copied or installed independently.
+    ROOT = PROJECT = APP_DIR
+    EXE = APP_DIR / "bin" / "dm3dscatter_win.exe"
+    DEFAULT_CSV = APP_DIR / "config" / "camera_keyframes_template_4k120_full_particles.csv"
+    FFMPEG = APP_DIR / "runtime" / "ffmpeg.exe"
+    FULL_DATA_CANDIDATES = (
+        APP_DIR / "data" / "particles_L250_full_density.bin",
+        Path.home() / "Documents" / "RIOptiX" / "particles_L250_full_density.bin",
+    )
+else:
+    # Standalone source-tree layout.
+    ROOT = PROJECT = Path(__file__).resolve().parents[1]
+    EXE = PROJECT / "renderer" / "build" / "Release" / "dm3dscatter_win.exe"
+    DEFAULT_CSV = PROJECT / "config" / "camera_keyframes_template_4k120_full_particles.csv"
+    FFMPEG = PROJECT / ".tools" / "ffmpeg" / "ffmpeg.exe"
+    FULL_DATA_CANDIDATES = (
+        PROJECT / "data" / "particles_L250_full_density.bin",
+        Path.home() / "Documents" / "RIOptiX" / "particles_L250_full_density.bin",
+    )
+DATA = next((path for path in FULL_DATA_CANDIDATES if path.exists()), FULL_DATA_CANDIDATES[0])
+DEFAULT_OUTPUT = Path.home() / "Videos" / "RIOptiX" / "rioptix_render.mp4"
+WORK = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "RIOptiX"
+HARDWARE_CONFIG = WORK / "hardware.json"
+LANGUAGE_CONFIG = WORK / "ui_language.txt"
+
+ZH_EN = {
+    "拖动时间轴或调整参数生成预览": "Drag the timeline or change a parameter to preview",
+    "左键旋转 · 滚轮缩放 · 右键平移 · W/A/S/D 移动 · Shift/Ctrl 升降 · 方向键转视角": "LMB orbit · Wheel zoom · RMB pan · W/A/S/D move · Shift/Ctrl lift · Arrows look",
+    "刷新帧": "Refresh frame", "等待渲染": "Ready", "● 开始渲染": "● Start render",
+    "暂停": "Pause", "暂停渲染": "Pause render", "继续渲染": "Resume render", "停止": "Stop",
+    "▶ 播放成片": "▶ Play video", "关闭窗口将停止当前任务": "Closing the window stops the active job",
+    "摄像机  /  CAMERA": "CAMERA", "位置 X/Y/Z": "Position X/Y/Z", "目标 X/Y/Z": "Target X/Y/Z",
+    "FOV(横)°": "FOV (horizontal) °", "焦段(mm)": "Focal (mm)", "翻滚°": "Roll °", "跳转": "Apply", "读取当前": "Read current",
+    "上帝视角": "God view", "halo 近景": "Halo close-up", "＋设为关键帧": "+ Add keyframe",
+    "清空自定义": "Clear custom", "W/A/S/D 平移 · Ctrl/Shift 升降 · ↑↓←→ 转视角 · Q/E 翻滚": "W/A/S/D pan · Ctrl/Shift lift · Arrows look · Q/E roll",
+    "显示参数  /  DISPLAY": "DISPLAY", "渲染模式": "Render mode", "网页一致": "Web parity",
+    "结构点大小": "Structure size", "光斑锐度": "Glow sharpness", "远景辉光增强": "Far glow boost",
+    "采样率": "Sampling", "点大小": "Point size", "暗化尺度": "Dark scale", "亮度下限": "Brightness floor",
+    "不透明度": "Opacity", "路径视距下限": "Path view range", "曝光 ISO 上限": "Exposure ISO cap",
+    "δ 透明阈值": "δ alpha cutoff", "颜色低百分位": "Color low percentile", "颜色高百分位": "Color high percentile",
+    "alpha 曲线": "Alpha curve", "拖动橙色控制点": "Drag orange control points", "辉光强度": "Bloom strength",
+    "辉光半径": "Bloom radius", "辉光阈值": "Bloom threshold", "高光压缩": "Highlight compression",
+    "锐化": "Sharpen", "锐化半径": "Sharpen radius", "盒线框": "Box wireframe", "halo 标记": "Halo marker",
+    "颜色  /  COLOR": "COLOR", "+ 添加锚点": "+ Add anchor", "周期复制  /  PERIODIC": "PERIODIC TILING",
+    "X / Y / Z 层数": "X / Y / Z copies", "HALO 定位  /  HALO": "HALO LOCATION", "微调 X/Y/Z": "Adjust X/Y/Z",
+    "路径参数（高级）  /  PATH": "PATH (ADVANCED)", "起始半径": "Start radius", "中段半径": "Mid radius",
+    "上帝半径": "God-view radius", "螺旋圈数": "Orbit turns", "起始相位°": "Start phase °",
+    "输出与交互  /  OUTPUT": "OUTPUT & INTERACTION", "路径模式": "Path mode", "关键帧 CSV": "Keyframe CSV",
+    "粒子数据": "Particle data", "视频保存": "Video output", "选择…": "Browse…", "渲染后端": "Render backend",
+    "动态范围": "Dynamic range", "H.264 直放 · HDR 需 HEVC": "H.264 compatible · HDR requires HEVC",
+    "自动预览": "Auto preview", "视频时长": "Duration", "导出当前帧…": "Export current frame…",
+    "自动保存进度帧": "Save progress frames", "选择目录…": "Choose folder…",
+    "关键帧文件": "Keyframe file", "预设路径": "Preset path", "自由操作": "Free camera",
+    "连续结构": "Continuous structure", "离散粒子": "Discrete particles", "Windows 兼容 · H.264": "Windows compatible · H.264",
+}
+EN_ZH = {english: chinese for chinese, english in ZH_EN.items()}
+OPTION_EN = {key: ZH_EN[key] for key in ("关键帧文件", "预设路径", "自由操作", "连续结构", "离散粒子", "Windows 兼容 · H.264")}
+
+
+def load_hardware_profile() -> dict[str, object]:
+    try:
+        value = json.loads(HARDWARE_CONFIG.read_text(encoding="utf-8-sig"))
+        return value if isinstance(value, dict) else {}
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
+HARDWARE_PROFILE = load_hardware_profile()
+DEFAULT_BACKEND = str(HARDWARE_PROFILE.get("recommended_backend", "optix")).lower()
+if DEFAULT_BACKEND not in {"optix", "cuda"}:
+    DEFAULT_BACKEND = "optix"
+GPU_LABEL = str(HARDWARE_PROFILE.get("gpu_name", "")).strip()
+BACKEND_LABEL = (f"{GPU_LABEL} · {DEFAULT_BACKEND.upper()} 已配置" if GPU_LABEL
+                 else f"默认 {DEFAULT_BACKEND.upper()} · 失败自动回退")
+PARTICLE_CACHE = WORK / "particle_cache"
+PREVIEW = WORK / "current_frame.png"
+EFFECTIVE_CSV = WORK / "gui_effective_keyframes.csv"
+PREVIEW_CSV = WORK / "gui_preview_keyframes.csv"
+PREVIEW_NEXT = WORK / "current_frame_next.png"
+PREVIEW_VIDEO = WORK / "interactive_preview.mp4"
+MODE_CSV = WORK / "gui_mode_keyframes.csv"
+PROGRESS = re.compile(r"PROGRESS frame=(\d+) total=(\d+) percent=([\d.]+) elapsed=([\d.]+) fps=([\d.]+) eta=([\d.]+)")
+
+
+def duration(value: float) -> str:
+    value = max(0, int(value))
+    hours, remainder = divmod(value, 3600)
+    minutes, seconds = divmod(remainder, 60)
+    return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
+
+
+class OrangeSlider(tk.Canvas):
+    """Compact, flat slider matching the orange controls in the web UI."""
+    def __init__(self, parent: tk.Widget, variable: tk.Variable, low: float, high: float,
+                 step: float, command=None, width: int = 220) -> None:
+        super().__init__(parent, width=width, height=22, bg=parent.cget("background"), bd=0,
+                         highlightthickness=0, cursor="hand2")
+        self.variable, self.low, self.high, self.step, self.command = variable, low, high, step, command
+        self.bind("<Configure>", lambda _event: self.draw())
+        self.bind("<Button-1>", self.set_from_event)
+        self.bind("<B1-Motion>", self.set_from_event)
+        self.bind("<ButtonRelease-1>", lambda _event: self.command() if self.command else None)
+        self.variable.trace_add("write", lambda *_args: self.draw())
+
+    def set_from_event(self, event) -> None:
+        width = max(20, self.winfo_width())
+        ratio = max(0.0, min(1.0, (event.x - 8) / (width - 16)))
+        value = self.low + ratio * (self.high - self.low)
+        value = round(value / self.step) * self.step
+        if isinstance(self.variable, tk.IntVar):
+            value = int(round(value))
+        self.variable.set(value)
+
+    def draw(self) -> None:
+        self.delete("all")
+        width, y = max(20, self.winfo_width()), 11
+        ratio = (float(self.variable.get()) - self.low) / max(1e-9, self.high - self.low)
+        ratio = max(0.0, min(1.0, ratio)); x = 8 + ratio * (width - 16)
+        self.create_line(8, y, width - 8, y, fill="#69717c", width=2)
+        self.create_line(8, y, x, y, fill="#ff9500", width=3)
+        # Two soft, slightly offset dark layers mimic the subtle web-style drop shadow.
+        self.create_oval(x - 10, y - 8, x + 10, y + 12, fill="#020305", outline="")
+        self.create_oval(x - 8, y - 7, x + 8, y + 9, fill="#080a0d", outline="")
+        self.create_oval(x - 7, y - 7, x + 7, y + 7, fill="#ff9500", outline="#ffc05a", width=1)
+
+
+class AlphaCurveEditor(tk.Canvas):
+    """Direct-manipulation four-point opacity transfer curve."""
+    def __init__(self, parent: tk.Widget, variables: tuple[tk.DoubleVar, ...], command=None,
+                 width: int = 350, height: int = 138) -> None:
+        super().__init__(parent, width=width, height=height, bg="#060b12", bd=0,
+                         highlightbackground="#1d2d40", highlightthickness=1,
+                         cursor="crosshair")
+        self.variables = variables
+        self.command = command
+        self.active: int | None = None
+        self.margin_x, self.margin_top, self.margin_bottom = 14, 10, 22
+        self.bind("<Configure>", lambda _event: self.draw())
+        self.bind("<Button-1>", self.begin_drag)
+        self.bind("<B1-Motion>", self.drag)
+        self.bind("<ButtonRelease-1>", self.end_drag)
+        for variable in variables:
+            variable.trace_add("write", lambda *_args: self.draw())
+
+    def points(self) -> list[tuple[float, float]]:
+        x1, y0, y1, x2, y2, y3 = (float(variable.get()) for variable in self.variables)
+        return [(0.0, y0), (x1, y1), (x2, y2), (1.0, y3)]
+
+    def canvas_point(self, point: tuple[float, float]) -> tuple[float, float]:
+        width = max(80, self.winfo_width()) - self.margin_x * 2
+        height = max(60, self.winfo_height()) - self.margin_top - self.margin_bottom
+        return (self.margin_x + point[0] * width,
+                self.margin_top + (1.0 - point[1]) * height)
+
+    def value_point(self, x: float, y: float) -> tuple[float, float]:
+        width = max(80, self.winfo_width()) - self.margin_x * 2
+        height = max(60, self.winfo_height()) - self.margin_top - self.margin_bottom
+        return (max(0.0, min(1.0, (x - self.margin_x) / width)),
+                max(0.0, min(1.0, 1.0 - (y - self.margin_top) / height)))
+
+    def begin_drag(self, event) -> None:
+        positions = [self.canvas_point(point) for point in self.points()]
+        self.active = min(range(4), key=lambda index:
+                          (positions[index][0] - event.x) ** 2 + (positions[index][1] - event.y) ** 2)
+        self.drag(event)
+
+    def drag(self, event) -> None:
+        if self.active is None:
+            return
+        x, y = self.value_point(event.x, event.y)
+        x1, y0, y1, x2, y2, y3 = self.variables
+        if self.active == 0:
+            y0.set(round(y, 3))
+        elif self.active == 1:
+            x1.set(round(max(.04, min(float(x2.get()) - .04, x)), 3)); y1.set(round(y, 3))
+        elif self.active == 2:
+            x2.set(round(max(float(x1.get()) + .04, min(.96, x)), 3)); y2.set(round(y, 3))
+        else:
+            y3.set(round(y, 3))
+
+    def end_drag(self, _event) -> None:
+        if self.active is not None and self.command:
+            self.command()
+        self.active = None
+
+    @staticmethod
+    def curve_value(points: list[tuple[float, float]], x: float) -> float:
+        for index in range(3):
+            left, right = points[index], points[index + 1]
+            if x <= right[0] or index == 2:
+                t = max(0.0, min(1.0, (x - left[0]) / max(1e-6, right[0] - left[0])))
+                t = t * t * (3.0 - 2.0 * t)
+                return left[1] + (right[1] - left[1]) * t
+        return points[-1][1]
+
+    def draw(self) -> None:
+        self.delete("all")
+        width, height = max(80, self.winfo_width()), max(60, self.winfo_height())
+        left, right = self.margin_x, width - self.margin_x
+        top, bottom = self.margin_top, height - self.margin_bottom
+        for index in range(5):
+            x = left + (right - left) * index / 4
+            y = top + (bottom - top) * index / 4
+            self.create_line(x, top, x, bottom, fill="#142131", width=1)
+            self.create_line(left, y, right, y, fill="#142131", width=1)
+        points = self.points()
+        for index, point in enumerate(points):
+            x, _ = self.canvas_point(point)
+            self.create_line(x, top, x, bottom, fill="#a53b73" if index in (1, 3) else "#6342a0",
+                             width=2, dash=(4, 4))
+        samples = []
+        for index in range(181):
+            x = index / 180.0
+            samples.extend(self.canvas_point((x, self.curve_value(points, x))))
+        self.create_line(*samples, fill="#2d1600", width=6, smooth=True)
+        self.create_line(*samples, fill="#ff9500", width=3, smooth=True)
+        for index, point in enumerate(points):
+            x, y = self.canvas_point(point)
+            self.create_oval(x - 6, y - 6, x + 6, y + 6, fill="#ff9500",
+                             outline="#ffd18a", width=1, tags=f"point{index}")
+            self.create_text(x, bottom + 11, text=f"{point[0]:.2f}", fill="#7187a4",
+                             font=("Consolas", 7))
+        self.create_text(left + 2, top + 2, anchor="nw", text=f"{points[0][1]:.2f}",
+                         fill="#8fa8c5", font=("Consolas", 8))
+        self.create_text(right - 2, top + 2, anchor="ne", text=f"{points[-1][1]:.2f}",
+                         fill="#8fa8c5", font=("Consolas", 8))
+
+
+class RenderWindow:
+    def __init__(self) -> None:
+        self.root = tk.Tk()
+        self.root.title("RIOptiX")
+        self.root.geometry("1120x850")
+        self.root.minsize(900, 700)
+        self.root.configure(bg="#080b12")
+        self.root.protocol("WM_DELETE_WINDOW", self.close)
+        try:
+            saved_language = LANGUAGE_CONFIG.read_text(encoding="utf-8-sig").strip().lower()
+        except OSError:
+            saved_language = "zh"
+        self.language_var = tk.StringVar(value="English" if saved_language == "en" else "中文")
+        self.process: subprocess.Popen[str] | None = None
+        self.mode, self.generation = "idle", 0
+        self.events: queue.Queue[tuple[int, str]] = queue.Queue()
+        self.csv_path: Path | None = DEFAULT_CSV
+        self.data_path = DATA
+        self.output_path = DEFAULT_OUTPUT
+        self.record_mode_var = tk.StringVar(value="关键帧文件")
+        self.cam_x_var = tk.DoubleVar(value=188.36)
+        self.cam_y_var = tk.DoubleVar(value=151.50)
+        self.cam_z_var = tk.DoubleVar(value=163.26)
+        self.tgt_x_var = tk.DoubleVar(value=193.0)
+        self.tgt_y_var = tk.DoubleVar(value=152.0)
+        self.tgt_z_var = tk.DoubleVar(value=149.0)
+        self.cam_fov_var = tk.DoubleVar(value=60.0)
+        self.cam_focal_var = tk.DoubleVar(value=31.0)
+        self.cam_roll_var = tk.DoubleVar(value=0.0)
+        self.halo_x_var = tk.DoubleVar(value=193.0)
+        self.halo_y_var = tk.DoubleVar(value=152.0)
+        self.halo_z_var = tk.DoubleVar(value=149.0)
+        self.path_r0_var = tk.DoubleVar(value=12.5)
+        self.path_rmid_var = tk.DoubleVar(value=120.0)
+        self.path_rgod_var = tk.DoubleVar(value=420.0)
+        self.path_turns_var = tk.DoubleVar(value=1.5)
+        self.path_phase_var = tk.DoubleVar(value=40.0)
+        self.mode_var = tk.StringVar(value="连续结构")
+        self.web_parity_var = tk.BooleanVar(value=True)
+        self.struct_var = tk.DoubleVar(value=2.5)
+        self.glow_sharpness_var = tk.DoubleVar(value=5.0)
+        self.far_glow_var = tk.DoubleVar(value=0.35)
+        self.point_var = tk.DoubleVar(value=1.0)
+        # Match the ZIP page's default 12.5% display sample.  The adaptive path
+        # cache still preserves more source detail near the camera/filaments,
+        # while this second stage keeps video VRAM and frame time bounded.
+        self.sample_var = tk.DoubleVar(value=0.125)
+        self.dark_var = tk.DoubleVar(value=800.0)
+        self.floor_var = tk.DoubleVar(value=0.40)
+        self.opacity_var = tk.DoubleVar(value=0.05)
+        self.view_var = tk.DoubleVar(value=500.0)
+        self.iso_var = tk.DoubleVar(value=80.0)
+        self.delta_var = tk.DoubleVar(value=-0.2)
+        self.color_low_var = tk.DoubleVar(value=15.0)
+        self.color_high_var = tk.DoubleVar(value=99.99)
+        self.alpha_x1_var = tk.DoubleVar(value=0.30)
+        self.alpha_y0_var = tk.DoubleVar(value=0.04)
+        self.alpha_y1_var = tk.DoubleVar(value=0.90)
+        self.alpha_x2_var = tk.DoubleVar(value=0.65)
+        self.alpha_y2_var = tk.DoubleVar(value=0.90)
+        self.alpha_y3_var = tk.DoubleVar(value=0.41)
+        self.bloom_strength_var = tk.DoubleVar(value=0.20)
+        self.bloom_radius_var = tk.DoubleVar(value=0.40)
+        self.bloom_threshold_var = tk.DoubleVar(value=0.49)
+        self.highlight_compression_var = tk.DoubleVar(value=1.25)
+        self.sharpen_var = tk.DoubleVar(value=0.40)
+        self.sharpen_radius_var = tk.DoubleVar(value=2.0)
+        self.box_wireframe_var = tk.BooleanVar(value=False)
+        self.halo_marker_var = tk.BooleanVar(value=False)
+        self.tile_x_var = tk.IntVar(value=3)
+        self.tile_y_var = tk.IntVar(value=3)
+        self.tile_z_var = tk.IntVar(value=3)
+        self.frame_var = tk.IntVar(value=7200)
+        self.backend_var = tk.StringVar(value=DEFAULT_BACKEND)
+        self.dynamic_range_var = tk.StringVar(value="Windows 兼容 · H.264")
+        self.resolution_var = tk.StringVar(value="3840x2160")
+        self.fps_var = tk.IntVar(value=120)
+        self.duration_var = tk.StringVar(value="120")
+        self.auto_preview_var = tk.BooleanVar(value=True)
+        self.export_frames_var = tk.BooleanVar(value=False)
+        self.export_dir_var = tk.StringVar(value=str(Path.home() / "Pictures" / "InfiniteVoyageFrames"))
+        self.colormap: list[tuple[float, str]] = [
+            (0.00, "#00030a"), (0.12, "#031126"), (0.28, "#06274b"), (0.45, "#0b4773"),
+            (0.62, "#176d9e"), (0.79, "#56a8d6"), (0.93, "#b9e4fb"), (1.00, "#ffffff"),
+        ]
+        # Dynamic visual columns may vary along the camera path.  Their first
+        # CSV values seed the panel, but untouched controls must not flatten
+        # the full keyframed curve.  A changed GUI control still wins.
+        self.loaded_dynamic_values: dict[str, float] = {}
+        self.dynamic_visual_overrides: set[str] = set()
+        self.camera_override = False
+        self.drag_mode: str | None = None
+        self.drag_origin = (0, 0)
+        self.drag_camera = self.drag_target = (0.0, 0.0, 0.0)
+        self.timeline_playing = False
+        self.timeline_timer: str | None = None
+        self.free_keyframes: list[dict[str, float]] = []
+        self._lens_sync = False
+        self.preview_timer: str | None = None
+        self.photo: tk.PhotoImage | None = None
+        self.preview_source: Image.Image | None = None
+        self.preview_resize_timer: str | None = None
+        self.preview_mtime = 0
+        self.render_completed = self.render_total = self.render_chunk_size = 0
+        self.csv_frame_start, self.csv_frame_end = 0.0, 14400.0
+        self.csv_duration_seconds = 120.0
+        self.render_source_start, self.render_source_end = 0.0, 14400.0
+        self.render_stage = "idle"
+        self.render_started = self.chunk_started = 0.0
+        self.seconds_per_frame = 0.0
+        self.paused = self.closing = False
+        self.active_job: Path | None = None
+        self._build()
+        self.cam_fov_var.trace_add("write", self.sync_focal_from_fov)
+        self.load_frame_range()
+        self.load_panel_from_csv()
+        self.read_current_camera(schedule=False)
+        self.root.after(100, self.poll)
+
+    def canonical_option(self, value: str) -> str:
+        return EN_ZH.get(value, value)
+
+    def localized_option(self, value: str) -> str:
+        canonical = self.canonical_option(value)
+        return OPTION_EN.get(canonical, canonical) if self.language_var.get() == "English" else canonical
+
+    def translate_text(self, value: str) -> str:
+        canonical = EN_ZH.get(value, value)
+        if self.language_var.get() == "English":
+            if canonical.endswith(" 帧") and canonical[:-2].replace(",", "").isdigit():
+                return canonical[:-2] + " frames"
+            if canonical.endswith(" 个") and canonical[:-2].isdigit():
+                return canonical[:-2] + " keyframes"
+            return ZH_EN.get(canonical, canonical)
+        return canonical
+
+    def apply_language(self, _event=None, persist: bool = True) -> None:
+        def visit(widget: tk.Widget) -> None:
+            try:
+                current = str(widget.cget("text"))
+                if current:
+                    widget.configure(text=self.translate_text(current))
+                if isinstance(widget, tk.Label) and int(widget.cget("width") or 0) == (11 if self.language_var.get() == "English" else 16):
+                    widget.configure(width=16 if self.language_var.get() == "English" else 11)
+            except (tk.TclError, TypeError):
+                pass
+            for child in widget.winfo_children():
+                visit(child)
+        visit(self.root)
+        self.mode_box.configure(values=tuple(self.localized_option(value) for value in ("连续结构", "离散粒子")))
+        self.workflow_box.configure(values=tuple(self.localized_option(value) for value in ("关键帧文件", "预设路径", "自由操作")))
+        self.range_box.configure(values=(self.localized_option("Windows 兼容 · H.264"), "HDR10 · HEVC Main10"))
+        self.mode_var.set(self.localized_option(self.mode_var.get()))
+        self.record_mode_var.set(self.localized_option(self.record_mode_var.get()))
+        self.dynamic_range_var.set(self.localized_option(self.dynamic_range_var.get()))
+        try:
+            self.preview.itemconfigure("placeholder", text=self.translate_text("拖动时间轴或调整参数生成预览"))
+        except tk.TclError:
+            pass
+        if persist:
+            WORK.mkdir(parents=True, exist_ok=True)
+            LANGUAGE_CONFIG.write_text("en" if self.language_var.get() == "English" else "zh", encoding="utf-8")
+
+    def _build(self) -> None:
+        self.root.geometry("1600x920"); self.root.minsize(1180, 720)
+        bg, stage_bg, panel_bg, card, line = "#05080d", "#010307", "#09101a", "#0d1622", "#1a2a3d"
+        orange, cyan, text_fg, dim = "#ff9500", "#55d7ff", "#dce9f7", "#7187a4"
+        self.root.configure(bg=bg)
+        # ttk styles do not reach the native pop-down Listbox on Windows.
+        self.root.option_add("*TCombobox*Listbox.background", "#02050a")
+        self.root.option_add("*TCombobox*Listbox.foreground", text_fg)
+        self.root.option_add("*TCombobox*Listbox.selectBackground", orange)
+        self.root.option_add("*TCombobox*Listbox.selectForeground", "#02050a")
+        style = ttk.Style(self.root); style.theme_use("clam")
+        style.configure("TButton", background="#101b29", foreground=text_fg, bordercolor="#263951", padding=6, relief="flat")
+        style.map("TButton", foreground=[("active", cyan)], bordercolor=[("active", cyan)], background=[("active", "#142337")])
+        style.configure("Accent.TButton", background="#3a1d12", foreground="#ffd3a1", bordercolor="#a75c1b", padding=8)
+        style.map("Accent.TButton", background=[("active", "#583018")], bordercolor=[("active", orange)])
+        style.configure("Render.Horizontal.TProgressbar", troughcolor="#121a26", background=orange,
+                        bordercolor="#2d4057", lightcolor="#ffb13b", darkcolor="#c66d00", thickness=14)
+        style.configure("TCombobox", fieldbackground="#02050a", background="#02050a", foreground=text_fg,
+                        selectbackground="#02050a", selectforeground=text_fg, arrowcolor=orange,
+                        bordercolor="#20344a", lightcolor="#20344a", darkcolor="#20344a")
+        style.map("TCombobox",
+                  fieldbackground=[("readonly", "#02050a"), ("disabled", "#02050a")],
+                  background=[("readonly", "#02050a"), ("disabled", "#02050a")],
+                  foreground=[("readonly", text_fg), ("disabled", "#7187a4")],
+                  selectbackground=[("readonly", "#02050a"), ("disabled", "#02050a")],
+                  selectforeground=[("readonly", text_fg), ("disabled", "#7187a4")])
+        style.configure("TCheckbutton", background=card, foreground=text_fg,
+                        focuscolor=card, borderwidth=0, padding=2)
+        style.map("TCheckbutton", background=[("active", card), ("disabled", card)],
+                  foreground=[("active", cyan), ("disabled", dim)])
+        style.configure("TEntry", fieldbackground="#07101a", foreground=text_fg, bordercolor="#20344a", insertcolor=cyan)
+
+        self.csv_var = tk.StringVar(value=str(DEFAULT_CSV)); self.data_var = tk.StringVar(value=str(DATA)); self.output_var = tk.StringVar(value=str(DEFAULT_OUTPUT))
+        app = tk.Frame(self.root, bg=bg); app.pack(fill="both", expand=True)
+        left = tk.Frame(app, bg=stage_bg, highlightbackground=line, highlightthickness=1); left.pack(side="left", fill="both", expand=True)
+        side_shell = tk.Frame(app, bg=panel_bg, width=455, highlightbackground=line, highlightthickness=1)
+        side_shell.pack(side="right", fill="y"); side_shell.pack_propagate(False)
+        side_canvas = tk.Canvas(side_shell, bg=panel_bg, bd=0, highlightthickness=0)
+        side_scroll = ttk.Scrollbar(side_shell, orient="vertical", command=side_canvas.yview)
+        side_canvas.configure(yscrollcommand=side_scroll.set)
+        side_scroll.pack(side="right", fill="y"); side_canvas.pack(side="left", fill="both", expand=True)
+        side = tk.Frame(side_canvas, bg=panel_bg)
+        side_window = side_canvas.create_window((0, 0), window=side, anchor="nw")
+        side.bind("<Configure>", lambda _event: side_canvas.configure(scrollregion=side_canvas.bbox("all")))
+        side_canvas.bind("<Configure>", lambda event: side_canvas.itemconfigure(side_window, width=event.width))
+        side_canvas.bind("<Enter>", lambda _event: side_canvas.bind_all(
+            "<MouseWheel>", lambda event: side_canvas.yview_scroll(int(-event.delta / 120), "units")))
+        side_canvas.bind("<Leave>", lambda _event: side_canvas.unbind_all("<MouseWheel>"))
+
+        viewport = tk.Frame(left, bg=stage_bg)
+        viewport.pack(fill="both", expand=True)
+        self.preview = tk.Canvas(viewport, bg=stage_bg, bd=0, highlightthickness=0)
+        self.preview.pack(fill="both", expand=True)
+        self.preview.bind("<Configure>", self.schedule_preview_resize)
+        self.preview.bind("<ButtonPress-1>", lambda event: self.begin_camera_drag(event, "orbit"))
+        self.preview.bind("<B1-Motion>", self.drag_camera_view)
+        self.preview.bind("<ButtonRelease-1>", self.end_camera_drag)
+        self.preview.bind("<ButtonPress-3>", lambda event: self.begin_camera_drag(event, "pan"))
+        self.preview.bind("<B3-Motion>", self.drag_camera_view)
+        self.preview.bind("<ButtonRelease-3>", self.end_camera_drag)
+        self.preview.bind("<MouseWheel>", self.zoom_camera)
+        self.preview.bind("<Button-4>", lambda event: self.zoom_camera(event, 120))
+        self.preview.bind("<Button-5>", lambda event: self.zoom_camera(event, -120))
+        self.preview.bind("<Button-1>", lambda _event: self.preview.focus_set(), add="+")
+        self.preview.bind("<KeyPress>", self.camera_keypress)
+        self.preview.create_text(20, 20, anchor="nw", text="拖动时间轴或调整参数生成预览",
+                                 fill=dim, font=("Microsoft YaHei UI", 11), tags="placeholder")
+        hud = tk.Label(viewport, text="OPTIX  ·  CUDA FALLBACK  ·  PATH-AWARE LOD  ·  BOX 250 Mpc/h", fg="#7fa3c7", bg="#07101a",
+                       font=("Consolas", 9), padx=10, pady=5, highlightbackground="#1a334a", highlightthickness=1)
+        hud.place(x=12, y=12)
+        self.state = tk.Label(viewport, text="", fg=orange, bg="#07101a",
+                              font=("FangSong", 11, "bold"), padx=13, pady=6,
+                              highlightbackground="#1a334a", highlightthickness=1)
+        self.interaction_hint = tk.Label(viewport,
+            text="左键旋转 · 滚轮缩放 · 右键平移 · W/A/S/D 移动 · Shift/Ctrl 升降 · 方向键转视角",
+            fg="#4d617b", bg=stage_bg, font=("Microsoft YaHei UI", 9))
+        self.interaction_hint.place(x=14, rely=1.0, y=-12, anchor="sw")
+
+        timeline = tk.Frame(left, bg=panel_bg, highlightbackground="#24364c", highlightthickness=1); timeline.pack(fill="x")
+        self.preview_btn = ttk.Button(timeline, text="刷新帧", command=self.start_preview); self.preview_btn.pack(side="left", padx=(10, 6), pady=8)
+        self.path_play_btn = tk.Button(timeline, text="▶", command=self.toggle_timeline_playback, bg="#141b25", fg=text_fg, bd=0, padx=10)
+        self.path_play_btn.pack(side="left")
+        tk.Button(timeline, text="⏮", command=self.reset_timeline, bg="#141b25", fg=text_fg, bd=0, padx=10).pack(side="left")
+        self.timeline_slider = OrangeSlider(timeline, self.frame_var, 0, 14400, 10,
+                                            self.on_timeline_changed, 700)
+        self.timeline_slider.pack(side="left", fill="x", expand=True, padx=8)
+        tk.Label(timeline, textvariable=self.frame_var, fg="#8fa8d8", bg=panel_bg, width=7, font=("Consolas", 10)).pack(side="left", padx=8)
+        progress_panel = tk.Frame(left, bg="#08111c", highlightbackground="#2a4058", highlightthickness=1)
+        progress_panel.pack(fill="x")
+        progress_head = tk.Frame(progress_panel, bg="#08111c"); progress_head.pack(fill="x", padx=12, pady=(7, 3))
+        tk.Label(progress_head, text="RENDER PROGRESS", fg="#ffb13b", bg="#08111c",
+                 font=("Consolas", 8, "bold")).pack(side="left")
+        self.metrics = tk.Label(progress_head, text="等待渲染", fg="#8fa8c5", bg="#08111c",
+                                font=("Consolas", 9)); self.metrics.pack(side="right")
+        self.progress = ttk.Progressbar(progress_panel, style="Render.Horizontal.TProgressbar",
+                                        maximum=100, mode="determinate")
+        self.progress.pack(fill="x", padx=12, pady=(0, 8), ipady=3)
+
+        bottom = tk.Frame(left, bg=panel_bg, highlightbackground=line, highlightthickness=1); bottom.pack(fill="x")
+        self.start_btn = ttk.Button(bottom, text="● 开始渲染", style="Accent.TButton", command=self.start_render); self.start_btn.pack(side="left", padx=10, pady=8)
+        self.pause_btn = ttk.Button(bottom, text="暂停", command=self.toggle_pause, state="disabled"); self.pause_btn.pack(side="left", padx=4)
+        self.stop_btn = ttk.Button(bottom, text="停止", command=self.stop, state="disabled"); self.stop_btn.pack(side="left", padx=4)
+        self.play_btn = ttk.Button(bottom, text="▶ 播放成片", command=self.play_output,
+                                   state="normal" if DEFAULT_OUTPUT.exists() else "disabled")
+        self.play_btn.pack(side="left", padx=4)
+        tk.Label(bottom, text="关闭窗口将停止当前任务", fg=dim, bg=panel_bg,
+                 font=("Microsoft YaHei UI", 9)).pack(side="right", padx=12)
+
+        def section(title: str, expanded: bool = True) -> tk.Frame:
+            box = tk.Frame(side, bg=card, highlightbackground=line, highlightthickness=1)
+            box.pack(fill="x", padx=10, pady=(9, 0))
+            head = tk.Frame(box, bg=card); head.pack(fill="x", padx=7, pady=(3, 2))
+            arrow = tk.Label(head, text="▾" if expanded else "▸", fg="#607894", bg=card,
+                             font=("Consolas", 9), width=2)
+            arrow.pack(side="right")
+            title_label = tk.Label(head, text=title, fg=orange, bg=card, anchor="w",
+                                   font=("Microsoft YaHei UI", 10, "bold"))
+            title_label.pack(side="left", fill="x", expand=True, padx=3, pady=3)
+            body = tk.Frame(box, bg=card)
+            if expanded:
+                body.pack(fill="x", padx=9, pady=(0, 7))
+            def toggle(_event=None, panel=body, marker=arrow) -> None:
+                if panel.winfo_manager():
+                    panel.pack_forget(); marker.configure(text="▸")
+                else:
+                    panel.pack(fill="x", padx=9, pady=(0, 7)); marker.configure(text="▾")
+            for widget in (head, arrow, title_label):
+                widget.bind("<Button-1>", toggle)
+                widget.configure(cursor="hand2")
+            return body
+        def slider(parent: tk.Frame, label: str, variable: tk.Variable, low: float, high: float,
+                   resolution: float, command=None, dynamic_key: str | None = None) -> None:
+            row = tk.Frame(parent, bg=card); row.pack(fill="x", pady=1)
+            tk.Label(row, text=label, width=11, anchor="w", fg="#8192b0", bg=card).pack(side="left")
+            def commit() -> None:
+                if dynamic_key:
+                    self.dynamic_visual_overrides.add(dynamic_key)
+                (command or self.schedule_preview)()
+            OrangeSlider(row, variable, low, high, resolution, commit, 205).pack(side="left", fill="x", expand=True)
+            value = tk.Label(row, width=7, anchor="e", fg="#91a9d4", bg=card, font=("Consolas", 9))
+            value.pack(side="right")
+            def refresh(*_args, widget=value, var=variable, step=resolution) -> None:
+                number = float(var.get()); widget.configure(text=f"{number:.2f}".rstrip("0").rstrip(".") if step < 1 else f"{number:g}")
+            variable.trace_add("write", refresh); refresh()
+
+        brand = tk.Frame(side, bg=panel_bg); brand.pack(fill="x", padx=13, pady=(13, 2))
+        tk.Label(brand, text="RIOptiX", fg=text_fg, bg=panel_bg, font=("Segoe UI", 17, "bold")).pack(side="left")
+        tk.Label(brand, text="INFINITE VOYAGE", fg=cyan, bg=panel_bg, font=("Consolas", 8)).pack(side="left", padx=9, pady=(7, 0))
+        language_box = ttk.Combobox(brand, textvariable=self.language_var, values=("中文", "English"),
+                                    state="readonly", width=9)
+        language_box.pack(side="right", pady=(1, 0)); language_box.bind("<<ComboboxSelected>>", self.apply_language)
+
+        camera_panel = section("摄像机  /  CAMERA", True)
+        def vector_row(parent: tk.Frame, label: str, variables: tuple[tk.Variable, ...], command) -> None:
+            row = tk.Frame(parent, bg=card); row.pack(fill="x", pady=2)
+            tk.Label(row, text=label, width=11, anchor="w", fg="#8192b0", bg=card).pack(side="left")
+            for variable in variables:
+                entry = ttk.Entry(row, textvariable=variable, width=7); entry.pack(side="left", padx=(0, 3))
+                entry.bind("<Return>", lambda _event, fn=command: fn())
+            ttk.Button(row, text="跳转", width=5, command=command).pack(side="left", padx=(2, 0))
+        vector_row(camera_panel, "位置 X/Y/Z", (self.cam_x_var, self.cam_y_var, self.cam_z_var), self.apply_camera_inputs)
+        vector_row(camera_panel, "目标 X/Y/Z", (self.tgt_x_var, self.tgt_y_var, self.tgt_z_var), self.apply_camera_inputs)
+        slider(camera_panel, "FOV(横)°", self.cam_fov_var, 20, 110, 1, self.apply_camera_inputs)
+        slider(camera_panel, "焦段(mm)", self.cam_focal_var, 12, 105, 1, self.apply_focal_input)
+        slider(camera_panel, "翻滚°", self.cam_roll_var, -180, 180, 1, self.apply_camera_inputs)
+        cam_buttons = tk.Frame(camera_panel, bg=card); cam_buttons.pack(fill="x", pady=(5, 1))
+        ttk.Button(cam_buttons, text="读取当前", command=self.read_current_camera).pack(side="left")
+        ttk.Button(cam_buttons, text="上帝视角", command=self.camera_god_view).pack(side="left", padx=4)
+        ttk.Button(cam_buttons, text="halo 近景", command=self.camera_halo_view).pack(side="left")
+        key_buttons = tk.Frame(camera_panel, bg=card); key_buttons.pack(fill="x", pady=(4, 0))
+        ttk.Button(key_buttons, text="＋设为关键帧", command=self.capture_camera_keyframe).pack(side="left")
+        ttk.Button(key_buttons, text="清空自定义", command=self.clear_camera_keyframes).pack(side="left", padx=4)
+        self.camera_keyframe_label = tk.Label(key_buttons, text="0 个", fg="#55d7ff", bg=card, font=("Consolas", 8))
+        self.camera_keyframe_label.pack(side="left", padx=5)
+        tk.Label(camera_panel, text="W/A/S/D 平移 · Ctrl/Shift 升降 · ↑↓←→ 转视角 · Q/E 翻滚",
+                 fg="#58718e", bg=card, anchor="w", font=("Microsoft YaHei UI", 8)).pack(fill="x", pady=(5, 0))
+
+        display = section("显示参数  /  DISPLAY")
+        mode_row = tk.Frame(display, bg=card); mode_row.pack(fill="x", pady=2)
+        tk.Label(mode_row, text="渲染模式", width=11, anchor="w", fg="#8192b0", bg=card).pack(side="left")
+        self.mode_box = ttk.Combobox(mode_row, textvariable=self.mode_var, values=("连续结构", "离散粒子"), state="readonly", width=17)
+        self.mode_box.pack(side="left"); self.mode_box.bind("<<ComboboxSelected>>", lambda _e: self.schedule_preview())
+        ttk.Checkbutton(mode_row, text="网页一致", variable=self.web_parity_var,
+                        command=self.schedule_preview).pack(side="left", padx=(10, 0))
+        slider(display, "结构点大小", self.struct_var, 1, 14, .5, dynamic_key="structsize")
+        slider(display, "光斑锐度", self.glow_sharpness_var, 1, 10, .1, dynamic_key="glowsharp")
+        slider(display, "远景辉光增强", self.far_glow_var, 0, 2.0, .05, dynamic_key="farglow")
+        slider(display, "采样率", self.sample_var, .05, 1, .05)
+        slider(display, "点大小", self.point_var, .4, 6, .1, dynamic_key="ptsize")
+        slider(display, "暗化尺度", self.dark_var, 10, 2500, 10, dynamic_key="dark")
+        slider(display, "亮度下限", self.floor_var, 0, 1, .01, dynamic_key="floor")
+        slider(display, "不透明度", self.opacity_var, .05, 1, .01, dynamic_key="opacity")
+        slider(display, "路径视距下限", self.view_var, 100, 5000, 50, dynamic_key="viewrange")
+        slider(display, "曝光 ISO 上限", self.iso_var, 1, 120, 1)
+        slider(display, "δ 透明阈值", self.delta_var, -.95, 2, .05)
+        slider(display, "颜色低百分位", self.color_low_var, 0, 40, .5)
+        slider(display, "颜色高百分位", self.color_high_var, 60, 100, .01)
+        curve_title = tk.Frame(display, bg=card); curve_title.pack(fill="x", pady=(5, 2))
+        tk.Label(curve_title, text="alpha 曲线", fg="#8192b0", bg=card).pack(side="left")
+        tk.Label(curve_title, text="拖动橙色控制点", fg="#58718e", bg=card,
+                 font=("Microsoft YaHei UI", 8)).pack(side="right")
+        self.alpha_curve = AlphaCurveEditor(
+            display,
+            (self.alpha_x1_var, self.alpha_y0_var, self.alpha_y1_var,
+             self.alpha_x2_var, self.alpha_y2_var, self.alpha_y3_var),
+            self.schedule_preview,
+        )
+        self.alpha_curve.pack(fill="x", pady=(0, 4))
+        slider(display, "辉光强度", self.bloom_strength_var, 0, 1.5, .05, dynamic_key="bloomstrength")
+        slider(display, "辉光半径", self.bloom_radius_var, 0, 1, .05, dynamic_key="bloomradius")
+        slider(display, "辉光阈值", self.bloom_threshold_var, 0, 1, .01, dynamic_key="bloomthreshold")
+        slider(display, "高光压缩", self.highlight_compression_var, .5, 3, .05, dynamic_key="highlightcompression")
+        slider(display, "锐化", self.sharpen_var, 0, 1.5, .05, dynamic_key="sharpen")
+        slider(display, "锐化半径", self.sharpen_radius_var, 1, 4, 1, dynamic_key="sharpenradius")
+        flags = tk.Frame(display, bg=card); flags.pack(fill="x", pady=(4, 0))
+        ttk.Checkbutton(flags, text="盒线框", variable=self.box_wireframe_var,
+                        command=self.schedule_preview).pack(side="left")
+        ttk.Checkbutton(flags, text="halo 标记", variable=self.halo_marker_var,
+                        command=self.schedule_preview).pack(side="left", padx=12)
+
+        colors = section("颜色  /  COLOR", False)
+        self.color_bar = tk.Canvas(colors, height=24, bg="#03070c", highlightbackground="#263951", highlightthickness=1)
+        self.color_bar.pack(fill="x", pady=(1, 6)); self.color_bar.bind("<Configure>", lambda _event: self.draw_color_bar())
+        self.color_anchor_frame = tk.Frame(colors, bg=card); self.color_anchor_frame.pack(fill="x")
+        ttk.Button(colors, text="+ 添加锚点", command=self.add_color_anchor).pack(anchor="w", pady=(5, 0))
+        self.render_color_anchors()
+
+        periodic = section("周期复制  /  PERIODIC", False)
+        row = tk.Frame(periodic, bg=card); row.pack(fill="x")
+        tk.Label(row, text="X / Y / Z 层数", fg="#8192b0", bg=card).pack(side="left")
+        for var in (self.tile_x_var, self.tile_y_var, self.tile_z_var):
+            tile_box = tk.Spinbox(row, values=(1, 3, 5), width=4, textvariable=var, state="readonly",
+                                  command=self.schedule_preview, bg="#02050a", readonlybackground="#02050a",
+                                  disabledbackground="#02050a", fg=text_fg, disabledforeground=dim,
+                                  selectbackground="#02050a", selectforeground=text_fg,
+                                  buttonbackground="#18202b", relief="flat")
+            tile_box.pack(side="left", padx=3)
+            var.set(3)
+
+        halo_panel = section("HALO 定位  /  HALO", False)
+        self.halo_coord_label = tk.Label(halo_panel, text="", fg="#ff6b9f", bg=card,
+                                         anchor="w", font=("Consolas", 9))
+        self.halo_coord_label.pack(fill="x", pady=(0, 4))
+        vector_row(halo_panel, "微调 X/Y/Z", (self.halo_x_var, self.halo_y_var, self.halo_z_var), self.apply_halo_inputs)
+        self.sync_halo_label()
+
+        path_panel = section("路径参数（高级）  /  PATH", False)
+        slider(path_panel, "起始半径", self.path_r0_var, 1, 30, .5)
+        slider(path_panel, "中段半径", self.path_rmid_var, 20, 200, 2)
+        slider(path_panel, "上帝半径", self.path_rgod_var, 260, 700, 5)
+        slider(path_panel, "螺旋圈数", self.path_turns_var, .5, 6, .5)
+        slider(path_panel, "起始相位°", self.path_phase_var, 0, 360, 5)
+
+        output = section("输出与交互  /  OUTPUT")
+        workflow_row = tk.Frame(output, bg=card); workflow_row.pack(fill="x", pady=(0, 6))
+        tk.Label(workflow_row, text="路径模式", width=11, anchor="w", fg="#8192b0", bg=card).pack(side="left")
+        self.workflow_box = ttk.Combobox(workflow_row, textvariable=self.record_mode_var,
+                                         values=("关键帧文件", "预设路径", "自由操作"), state="readonly", width=17)
+        self.workflow_box.pack(side="left")
+        self.workflow_box.bind("<<ComboboxSelected>>", self.on_record_mode_changed)
+        for label, variable, chooser in (("关键帧 CSV", self.csv_var, self.choose_csv),
+                                          ("粒子数据", self.data_var, self.choose_data),
+                                          ("视频保存", self.output_var, self.choose_output)):
+            path_row = tk.Frame(output, bg=card); path_row.pack(fill="x", pady=(0, 5))
+            tk.Label(path_row, text=label, width=11, anchor="w", fg="#8192b0", bg=card).pack(side="left")
+            ttk.Entry(path_row, textvariable=variable, width=31).pack(side="left", fill="x", expand=True)
+            ttk.Button(path_row, text="选择…", width=7, command=chooser).pack(side="left", padx=(5, 0))
+        backend_row = tk.Frame(output, bg=card); backend_row.pack(fill="x", pady=(0, 6))
+        tk.Label(backend_row, text="渲染后端", width=11, anchor="w", fg="#8192b0", bg=card).pack(side="left")
+        ttk.Combobox(backend_row, textvariable=self.backend_var, values=("optix", "cuda"),
+                     state="readonly", width=14).pack(side="left")
+        tk.Label(backend_row, text=BACKEND_LABEL, fg=dim, bg=card).pack(side="left", padx=7)
+        range_row = tk.Frame(output, bg=card); range_row.pack(fill="x", pady=(0, 6))
+        tk.Label(range_row, text="动态范围", width=11, anchor="w", fg="#8192b0", bg=card).pack(side="left")
+        self.range_box = ttk.Combobox(range_row, textvariable=self.dynamic_range_var,
+                                      values=("Windows 兼容 · H.264", "HDR10 · HEVC Main10"),
+                                      state="readonly", width=22)
+        self.range_box.pack(side="left")
+        tk.Label(range_row, text="H.264 直放 · HDR 需 HEVC", fg=dim, bg=card).pack(side="left", padx=7)
+        format_row = tk.Frame(output, bg=card); format_row.pack(fill="x")
+        ttk.Combobox(format_row, textvariable=self.resolution_var, values=("1280x720", "1920x1080", "2560x1440", "3840x2160"), state="readonly", width=14).pack(side="left")
+        fps_box = ttk.Combobox(format_row, textvariable=self.fps_var,
+                               values=(15, 24, 25, 30, 60, 120), state="readonly", width=6)
+        fps_box.pack(side="left", padx=6)
+        self.fps_var.set(120)
+        fps_box.bind("<<ComboboxSelected>>", lambda _event: self.update_timing_summary())
+        tk.Label(format_row, text="fps", fg=dim, bg=card).pack(side="left")
+        ttk.Checkbutton(format_row, text="自动预览", variable=self.auto_preview_var).pack(side="left", padx=8)
+        timing_row = tk.Frame(output, bg=card); timing_row.pack(fill="x", pady=(7, 0))
+        tk.Label(timing_row, text="视频时长", width=11, anchor="w", fg="#8192b0", bg=card).pack(side="left")
+        duration_entry = ttk.Entry(timing_row, textvariable=self.duration_var, width=9)
+        duration_entry.pack(side="left")
+        duration_entry.bind("<KeyRelease>", lambda _event: self.update_timing_summary())
+        duration_entry.bind("<FocusOut>", lambda _event: self.update_timing_summary())
+        tk.Label(timing_row, text="s", fg=dim, bg=card).pack(side="left", padx=(4, 10))
+        self.frame_count_label = tk.Label(timing_row, text="14,400 帧", fg=cyan, bg=card,
+                                          font=("Consolas", 9))
+        self.frame_count_label.pack(side="left")
+        export_row = tk.Frame(output, bg=card); export_row.pack(fill="x", pady=(7, 0))
+        ttk.Button(export_row, text="导出当前帧…", command=self.export_current_frame).pack(side="left")
+        ttk.Checkbutton(export_row, text="自动保存进度帧", variable=self.export_frames_var,
+                        command=self.toggle_frame_export).pack(side="left", padx=(8, 3))
+        ttk.Button(export_row, text="选择目录…", command=self.choose_export_dir).pack(side="left")
+        self.log = tk.Text(side, height=5, bg="#080c12", fg="#7787a3", relief="flat", font=("Consolas", 8))
+        self.log.pack(fill="both", expand=True, padx=10, pady=10); self.log.configure(state="disabled")
+        self.apply_language(persist=False)
+
+    @staticmethod
+    def _smooth(a: float, b: float, value: float) -> float:
+        t = max(0.0, min(1.0, (value - a) / max(1e-9, b - a)))
+        return t * t * (3.0 - 2.0 * t)
+
+    @staticmethod
+    def _norm(vector: tuple[float, float, float]) -> tuple[float, float, float]:
+        length = math.sqrt(sum(value * value for value in vector)) or 1.0
+        return tuple(value / length for value in vector)
+
+    @staticmethod
+    def _cross(a: tuple[float, float, float], b: tuple[float, float, float]) -> tuple[float, float, float]:
+        return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+
+    def camera_values(self) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
+        return ((self.cam_x_var.get(), self.cam_y_var.get(), self.cam_z_var.get()),
+                (self.tgt_x_var.get(), self.tgt_y_var.get(), self.tgt_z_var.get()))
+
+    def set_camera_values(self, camera: tuple[float, float, float], target: tuple[float, float, float],
+                          schedule: bool = True) -> None:
+        for variable, value in zip((self.cam_x_var, self.cam_y_var, self.cam_z_var), camera): variable.set(round(value, 5))
+        for variable, value in zip((self.tgt_x_var, self.tgt_y_var, self.tgt_z_var), target): variable.set(round(value, 5))
+        self.camera_override = True
+        if schedule: self.schedule_preview()
+
+    def sync_focal_from_fov(self, *_args) -> None:
+        if self._lens_sync: return
+        self._lens_sync = True
+        try:
+            fov = max(1.0, min(179.0, float(self.cam_fov_var.get())))
+            self.cam_focal_var.set(round(18.0 / math.tan(math.radians(fov) / 2.0), 2))
+        finally:
+            self._lens_sync = False
+
+    def dynamic_visual_variables(self) -> tuple[tuple[str, tk.Variable], ...]:
+        """Per-frame CSV controls; untouched fields follow the timeline."""
+        return (
+            ("ptsize", self.point_var), ("structsize", self.struct_var),
+            ("dark", self.dark_var), ("floor", self.floor_var),
+            ("opacity", self.opacity_var), ("viewrange", self.view_var),
+            ("glowsharp", self.glow_sharpness_var), ("farglow", self.far_glow_var),
+            ("bloomstrength", self.bloom_strength_var), ("bloomradius", self.bloom_radius_var),
+            ("bloomthreshold", self.bloom_threshold_var),
+            ("highlightcompression", self.highlight_compression_var),
+            ("sharpen", self.sharpen_var), ("sharpenradius", self.sharpen_radius_var),
+        )
+
+    def apply_focal_input(self) -> None:
+        if not self._lens_sync:
+            self._lens_sync = True
+            try:
+                focal = max(1.0, float(self.cam_focal_var.get()))
+                self.cam_fov_var.set(round(math.degrees(2.0 * math.atan(18.0 / focal)), 2))
+            finally:
+                self._lens_sync = False
+        self.apply_camera_inputs()
+
+    def apply_camera_inputs(self) -> None:
+        self.camera_override = True
+        self.schedule_preview()
+
+    def read_current_camera(self, schedule: bool = True) -> None:
+        try:
+            source = Path(self.csv_var.get()) if hasattr(self, "csv_var") else self.csv_path
+            _fields, rows, numeric = self.load_effective_table(source)
+            frame = float(self.frame_var.get())
+            current_camera, current_target = self.camera_values()
+            camera = tuple(self._catmull(numeric.get(axis, []), frame) if axis in numeric else current_camera[i]
+                           for i, axis in enumerate(("x", "y", "z")))
+            target = tuple(self._catmull(numeric.get(axis, []), frame) if axis in numeric else current_target[i]
+                           for i, axis in enumerate(("tx", "ty", "tz")))
+            self.set_camera_values(camera, target, False); self.camera_override = False
+            if "fov" in numeric: self.cam_fov_var.set(round(self._catmull(numeric["fov"], frame), 3))
+            elif "focal" in numeric: self.cam_focal_var.set(round(self._catmull(numeric["focal"], frame), 3)); self.apply_focal_input(); self.camera_override = False
+            if "roll" in numeric: self.cam_roll_var.set(round(self._catmull(numeric["roll"], frame), 3))
+            for key, variable in self.dynamic_visual_variables():
+                if key in numeric and key not in self.dynamic_visual_overrides:
+                    variable.set(round(self._catmull(numeric[key], frame), 4))
+            first = rows[0]
+            halo = tuple(float(first.get(axis) or current) for axis, current in zip(("halox", "haloy", "haloz"),
+                                                                                   (self.halo_x_var.get(), self.halo_y_var.get(), self.halo_z_var.get())))
+            for variable, value in zip((self.halo_x_var, self.halo_y_var, self.halo_z_var), halo): variable.set(value)
+            if hasattr(self, "halo_coord_label"): self.sync_halo_label()
+            if schedule: self.schedule_preview()
+        except (OSError, ValueError, KeyError, tk.TclError):
+            return
+
+    def load_panel_from_csv(self) -> None:
+        try:
+            with Path(self.csv_var.get()).open("r",encoding="utf-8-sig",newline="") as source:
+                first=next(csv.DictReader(source))
+            colors=[value.strip().lower() for value in str(first.get("color") or "").split("|") if value.strip()]
+            positions=[float(value) for value in str(first.get("colorpos") or "").split("|") if value.strip()]
+            if len(colors)>=2:
+                if len(positions)!=len(colors): positions=[index/(len(colors)-1) for index in range(len(colors))]
+                else:
+                    lo,hi=positions[0],positions[-1]; span=max(1e-9,hi-lo);positions=[(value-lo)/span for value in positions]
+                self.colormap=list(zip(positions,colors));self.render_color_anchors()
+            visual_mapping=(
+                ("delta_cutoff",self.delta_var),("colorlow",self.color_low_var),("colorhigh",self.color_high_var),
+                ("alphax1",self.alpha_x1_var),("alphay0",self.alpha_y0_var),("alphay1",self.alpha_y1_var),
+                ("alphax2",self.alpha_x2_var),("alphay2",self.alpha_y2_var),("alphay3",self.alpha_y3_var),
+                ("iso_max",self.iso_var),
+            )
+            for key,variable in visual_mapping:
+                if first.get(key) not in (None,""): variable.set(float(first[key]))
+            self.loaded_dynamic_values={}
+            for key,variable in self.dynamic_visual_variables():
+                if first.get(key) not in (None,""):
+                    value=float(first[key]);variable.set(value);self.loaded_dynamic_values[key]=value
+            self.dynamic_visual_overrides.clear()
+            if first.get("mode") not in (None,""):
+                self.mode_var.set(self.localized_option("连续结构" if float(first["mode"])>=.5 else "离散粒子"))
+            if first.get("webparity") not in (None,""):
+                self.web_parity_var.set(float(first["webparity"])>=.5)
+            for key,variable in (("tilex",self.tile_x_var),("tiley",self.tile_y_var),("tilez",self.tile_z_var)):
+                if first.get(key) not in (None,""): variable.set(int(round(float(first[key]))))
+            for key,variable in (("boxwire",self.box_wireframe_var),("halomarker",self.halo_marker_var)):
+                if first.get(key) not in (None,""): variable.set(float(first[key])>=.5)
+            if hasattr(self,"alpha_curve"): self.alpha_curve.draw()
+            mapping=(("r0",self.path_r0_var),("rmid",self.path_rmid_var),("rgod",self.path_rgod_var),("turns",self.path_turns_var),("th0",self.path_phase_var))
+            for key,variable in mapping:
+                if first.get(key) not in (None,""): variable.set(float(first[key]))
+            for key,variable in (("halox",self.halo_x_var),("haloy",self.halo_y_var),("haloz",self.halo_z_var)):
+                if first.get(key) not in (None,""): variable.set(float(first[key]))
+            self.sync_halo_label()
+        except (OSError,StopIteration,TypeError,ValueError):
+            return
+
+    def camera_god_view(self) -> None:
+        distance = self.path_rgod_var.get() / math.sqrt(3.0)
+        target = (125.0, 125.0, 125.0)
+        self.set_camera_values(tuple(value + distance for value in target), target)
+        self.cam_fov_var.set(45.0)
+
+    def camera_halo_view(self) -> None:
+        halo = (self.halo_x_var.get(), self.halo_y_var.get(), self.halo_z_var.get())
+        distance = (self.path_r0_var.get() + 3.0) / math.sqrt(3.0)
+        self.set_camera_values(tuple(value + distance for value in halo), halo)
+
+    def apply_halo_inputs(self) -> None:
+        self.sync_halo_label(); self.schedule_preview()
+
+    def capture_camera_keyframe(self) -> None:
+        camera,target=self.camera_values(); frame=float(self.frame_var.get())
+        captured={"frame":frame,"x":camera[0],"y":camera[1],"z":camera[2],"tx":target[0],"ty":target[1],"tz":target[2],"fov":self.cam_fov_var.get(),"roll":self.cam_roll_var.get(),"iso":self.iso_var.get()}
+        self.free_keyframes=[row for row in self.free_keyframes if abs(row["frame"]-frame)>1e-6];self.free_keyframes.append(captured);self.free_keyframes.sort(key=lambda row:row["frame"])
+        self.camera_keyframe_label.configure(text=f"{len(self.free_keyframes)} 个");self.camera_override=True;self.schedule_preview()
+
+    def clear_camera_keyframes(self) -> None:
+        self.free_keyframes.clear();self.camera_keyframe_label.configure(text="0 个");self.schedule_preview()
+
+    def sync_halo_label(self) -> None:
+        if hasattr(self, "halo_coord_label"):
+            self.halo_coord_label.configure(text=f"halo = ({self.halo_x_var.get():.2f}, {self.halo_y_var.get():.2f}, {self.halo_z_var.get():.2f}) Mpc/h")
+
+    def begin_camera_drag(self, event, mode: str) -> None:
+        if self.mode != "idle": return
+        self.drag_mode, self.drag_origin = mode, (event.x, event.y)
+        self.drag_camera, self.drag_target = self.camera_values()
+
+    def drag_camera_view(self, event) -> None:
+        if not self.drag_mode: return
+        dx, dy = event.x - self.drag_origin[0], event.y - self.drag_origin[1]
+        camera, target = self.drag_camera, self.drag_target
+        offset = tuple(camera[i] - target[i] for i in range(3)); radius = math.sqrt(sum(v*v for v in offset)) or 1.0
+        if self.drag_mode == "orbit":
+            theta = math.atan2(offset[0], offset[2]) - dx * .006
+            phi = max(.03, min(math.pi - .03, math.acos(max(-1.0, min(1.0, offset[1] / radius))) + dy * .006))
+            moved = (target[0] + radius*math.sin(phi)*math.sin(theta), target[1] + radius*math.cos(phi),
+                     target[2] + radius*math.sin(phi)*math.cos(theta))
+            self.set_camera_values(moved, target, False)
+        else:
+            forward = self._norm(tuple(target[i] - camera[i] for i in range(3)))
+            right = self._norm(self._cross(forward, (0.0, 1.0, 0.0)))
+            up = self._norm(self._cross(right, forward)); scale = radius * .0015
+            shift = tuple((-dx*right[i] + dy*up[i]) * scale for i in range(3))
+            self.set_camera_values(tuple(camera[i]+shift[i] for i in range(3)), tuple(target[i]+shift[i] for i in range(3)), False)
+
+    def end_camera_drag(self, _event=None) -> None:
+        if self.drag_mode: self.drag_mode = None; self.schedule_preview()
+
+    def zoom_camera(self, event, forced_delta: int | None = None) -> None:
+        if self.mode != "idle": return
+        delta = forced_delta if forced_delta is not None else getattr(event, "delta", 0)
+        camera, target = self.camera_values(); factor = .84 if delta > 0 else 1.19
+        moved = tuple(target[i] + (camera[i] - target[i]) * factor for i in range(3))
+        self.set_camera_values(moved, target)
+
+    def camera_keypress(self, event) -> None:
+        if self.mode != "idle": return
+        key = event.keysym.lower(); camera, target = self.camera_values()
+        forward = self._norm(tuple(target[i]-camera[i] for i in range(3)))
+        flat = self._norm((forward[0], 0.0, forward[2])); right = self._norm(self._cross(flat, (0.0, 1.0, 0.0)))
+        distance = math.sqrt(sum((camera[i]-target[i])**2 for i in range(3))) or 1.0; step = max(.25, distance*.04)
+        shift = (0.0, 0.0, 0.0)
+        if key == "w": shift=tuple(flat[i]*step for i in range(3))
+        elif key == "s": shift=tuple(-flat[i]*step for i in range(3))
+        elif key == "a": shift=tuple(-right[i]*step for i in range(3))
+        elif key == "d": shift=tuple(right[i]*step for i in range(3))
+        elif key in ("shift_l","shift_r"): shift=(0.0,step,0.0)
+        elif key in ("control_l","control_r"): shift=(0.0,-step,0.0)
+        elif key in ("q","e"):
+            self.cam_roll_var.set(max(-180.0,min(180.0,self.cam_roll_var.get()+(-3 if key=="q" else 3)))); self.apply_camera_inputs(); return
+        elif key in ("left","right","up","down"):
+            self.drag_mode="orbit"; self.drag_origin=(0,0); self.drag_camera,self.drag_target=camera,target
+            class Point: pass
+            point=Point(); point.x=(-10 if key=="left" else 10 if key=="right" else 0); point.y=(-10 if key=="up" else 10 if key=="down" else 0)
+            self.drag_camera_view(point); self.end_camera_drag(); return
+        elif key == "space": self.toggle_timeline_playback(); return
+        else: return
+        self.set_camera_values(tuple(camera[i]+shift[i] for i in range(3)), tuple(target[i]+shift[i] for i in range(3)))
+
+    def reset_timeline(self) -> None:
+        self.timeline_playing=False; self.path_play_btn.configure(text="▶")
+        self.frame_var.set(int(round(self.timeline_slider.low))); self.camera_override=False; self.read_current_camera(False); self.schedule_preview()
+
+    def on_timeline_changed(self) -> None:
+        self.camera_override=False; self.read_current_camera(False); self.schedule_preview()
+
+    def toggle_timeline_playback(self) -> None:
+        self.timeline_playing = not self.timeline_playing; self.path_play_btn.configure(text="❚❚" if self.timeline_playing else "▶")
+        if self.timeline_playing: self.advance_timeline()
+        elif self.timeline_timer: self.root.after_cancel(self.timeline_timer); self.timeline_timer=None
+
+    def advance_timeline(self) -> None:
+        if not self.timeline_playing or self.closing: return
+        low, high = self.timeline_slider.low, self.timeline_slider.high
+        value = float(self.frame_var.get()) + max(1.0, (high-low)/120.0)
+        if value >= high: value=low
+        self.frame_var.set(int(round(value))); self.camera_override=False; self.read_current_camera(False); self.schedule_preview()
+        self.timeline_timer = self.root.after(500, self.advance_timeline)
+
+    @staticmethod
+    def _hex_rgb(value: str) -> tuple[int, int, int]:
+        value=value.lstrip("#"); return tuple(int(value[index:index+2],16) for index in (0,2,4))
+
+    def draw_color_bar(self) -> None:
+        if not hasattr(self,"color_bar"): return
+        self.color_bar.delete("all"); width=max(2,self.color_bar.winfo_width()); height=max(1,self.color_bar.winfo_height())
+        anchors=sorted(self.colormap)
+        for x in range(width):
+            t=x/max(1,width-1); left,right=anchors[0],anchors[-1]
+            for index in range(len(anchors)-1):
+                if t<=anchors[index+1][0]: left,right=anchors[index],anchors[index+1]; break
+            u=max(0.0,min(1.0,(t-left[0])/max(1e-9,right[0]-left[0]))); a=self._hex_rgb(left[1]); b=self._hex_rgb(right[1])
+            color="#%02x%02x%02x"%tuple(round(a[i]+(b[i]-a[i])*u) for i in range(3)); self.color_bar.create_line(x,0,x,height,fill=color)
+
+    def render_color_anchors(self) -> None:
+        if not hasattr(self,"color_anchor_frame"): return
+        for child in self.color_anchor_frame.winfo_children(): child.destroy()
+        self.colormap.sort(key=lambda item:item[0])
+        for index,(position,color) in enumerate(self.colormap):
+            row=tk.Frame(self.color_anchor_frame,bg="#0d1622");row.pack(fill="x",pady=1)
+            tk.Button(row,bg=color,activebackground=color,width=4,relief="flat",command=lambda i=index:self.choose_anchor_color(i)).pack(side="left")
+            variable=tk.DoubleVar(value=position);entry=ttk.Entry(row,textvariable=variable,width=9);entry.pack(side="left",padx=5)
+            entry.bind("<Return>",lambda _event,i=index,v=variable:self.set_anchor_position(i,v));entry.bind("<FocusOut>",lambda _event,i=index,v=variable:self.set_anchor_position(i,v))
+            tk.Label(row,text=f"{position*100:.1f}%",fg="#7187a4",bg="#0d1622",width=8,font=("Consolas",8)).pack(side="left")
+            ttk.Button(row,text="×",width=3,command=lambda i=index:self.delete_color_anchor(i),state="disabled" if len(self.colormap)<=2 else "normal").pack(side="right")
+        self.draw_color_bar()
+
+    def choose_anchor_color(self,index:int)->None:
+        chosen=colorchooser.askcolor(self.colormap[index][1],title="选择颜色锚点")[1]
+        if chosen:self.colormap[index]=(self.colormap[index][0],chosen.lower());self.render_color_anchors();self.schedule_preview()
+
+    def set_anchor_position(self,index:int,variable:tk.DoubleVar)->None:
+        try: position=max(0.0,min(1.0,float(variable.get())))
+        except (ValueError,tk.TclError): return
+        self.colormap[index]=(position,self.colormap[index][1]);self.render_color_anchors();self.schedule_preview()
+
+    def add_color_anchor(self)->None:
+        if len(self.colormap)>=8:return
+        anchors=sorted(self.colormap); gap=max(range(len(anchors)-1),key=lambda i:anchors[i+1][0]-anchors[i][0]); position=(anchors[gap][0]+anchors[gap+1][0])/2
+        self.colormap.append((position,"#56a8d6"));self.render_color_anchors();self.schedule_preview()
+
+    def delete_color_anchor(self,index:int)->None:
+        if len(self.colormap)<=2:return
+        self.colormap.pop(index);self.render_color_anchors();self.schedule_preview()
+
+    def on_record_mode_changed(self,_event=None)->None:
+        mode=self.canonical_option(self.record_mode_var.get()); self.camera_override=mode=="自由操作"
+        if mode=="关键帧文件": self.load_frame_range()
+        else:
+            end=max(1,int(round((self.video_duration_seconds(False) or 30.0)*max(1,self.fps_var.get()))));self.timeline_slider.low=0;self.timeline_slider.high=end;self.timeline_slider.step=max(1,end/1000);self.frame_var.set(0);self.timeline_slider.draw()
+        self.schedule_preview()
+
+    def generate_mode_csv(self) -> Path:
+        mode=self.canonical_option(self.record_mode_var.get())
+        if mode=="关键帧文件": return self.csv_path
+        WORK.mkdir(parents=True,exist_ok=True); duration_seconds=self.video_duration_seconds(False) or 30.0; fps=max(1,self.fps_var.get()); end=max(1,int(round(duration_seconds*fps)))
+        fields=["frame","x","y","z","tx","ty","tz","roll","fov","iso","halox","haloy","haloz","dur","r0","rmid","rgod","turns","th0"]
+        rows=[]; halo=(self.halo_x_var.get(),self.halo_y_var.get(),self.halo_z_var.get())
+        if mode=="自由操作" and len(self.free_keyframes)>=2:
+            low,high=self.free_keyframes[0]["frame"],self.free_keyframes[-1]["frame"]
+            span=max(1e-9,high-low)
+            for captured in self.free_keyframes:
+                row=dict(captured);row["frame"]=round((captured["frame"]-low)/span*end);row.update({"halox":halo[0],"haloy":halo[1],"haloz":halo[2],"dur":duration_seconds,"r0":self.path_r0_var.get(),"rmid":self.path_rmid_var.get(),"rgod":self.path_rgod_var.get(),"turns":self.path_turns_var.get(),"th0":self.path_phase_var.get()});rows.append(row)
+            with MODE_CSV.open("w",encoding="utf-8",newline="") as target_file:
+                writer=csv.DictWriter(target_file,fieldnames=fields,lineterminator="\n");writer.writeheader();writer.writerows(rows)
+            return MODE_CSV
+        samples=1 if mode=="自由操作" else 20
+        for index in range(samples+1):
+            t=index/max(1,samples)
+            if mode=="自由操作": camera,target=self.camera_values(); fov=self.cam_fov_var.get()
+            else:
+                r0,rmid,rgod=self.path_r0_var.get(),self.path_rmid_var.get(),self.path_rgod_var.get()
+                if t<.30:r=r0
+                elif t<.70:r=r0+(rmid-r0)*self._smooth(.30,.70,t)
+                else:r=rmid+(rgod-rmid)*self._smooth(.70,1.0,t)
+                # Begin the retreat while the final orbit is already slowing,
+                # then hold azimuth fixed so the camera exits directly instead
+                # of wobbling between a stopped orbit and rapid pull-back.
+                angle=math.radians(self.path_phase_var.get())+self.path_turns_var.get()*2*math.pi*self._smooth(0,.74,t)
+                phi=1.3+(0.955-1.3)*self._smooth(0,.90,t); blend=self._smooth(.35,.95,t)
+                target=tuple(halo[i]+((125.0,125.0,125.0)[i]-halo[i])*blend for i in range(3))
+                direction=(math.sin(phi)*math.cos(angle),math.sin(phi)*math.sin(angle),math.cos(phi))
+                camera=tuple(target[i]+direction[i]*r for i in range(3)); fov=self.cam_fov_var.get()+(45-self.cam_fov_var.get())*self._smooth(.6,1,t)
+            rows.append({"frame":round(t*end),"x":camera[0],"y":camera[1],"z":camera[2],"tx":target[0],"ty":target[1],"tz":target[2],"roll":self.cam_roll_var.get(),"fov":fov,"iso":self.iso_var.get(),"halox":halo[0],"haloy":halo[1],"haloz":halo[2],"dur":duration_seconds,"r0":self.path_r0_var.get(),"rmid":self.path_rmid_var.get(),"rgod":self.path_rgod_var.get(),"turns":self.path_turns_var.get(),"th0":self.path_phase_var.get()})
+        with MODE_CSV.open("w",encoding="utf-8",newline="") as target_file:
+            writer=csv.DictWriter(target_file,fieldnames=fields,lineterminator="\n");writer.writeheader();writer.writerows(rows)
+        return MODE_CSV
+
+    def append(self, line: str) -> None:
+        self.log.configure(state="normal")
+        self.log.insert("end", line.rstrip() + "\n")
+        self.log.see("end")
+        self.log.configure(state="disabled")
+
+    def show_render_state(self, text: str, color: str) -> None:
+        self.state.configure(text=f"●  {text}", fg=color)
+        self.state.place(relx=1.0, x=-12, y=12, anchor="ne")
+
+    def choose_csv(self) -> None:
+        selected = filedialog.askopenfilename(title="选择相机关键帧 CSV", initialdir=str(PROJECT / "config"), filetypes=[("CSV 文件", "*.csv"), ("所有文件", "*.*")])
+        if not selected:
+            return
+        self.stop(silent=True)
+        self.csv_path = Path(selected)
+        self.csv_var.set(str(self.csv_path))
+        self.output_var.set(str(DEFAULT_OUTPUT.parent / f"{self.csv_path.stem}_optix_4k120.mp4"))
+        self.load_frame_range()
+        self.load_panel_from_csv()
+        self.read_current_camera(False)
+
+    def choose_data(self) -> None:
+        selected = filedialog.askopenfilename(title="选择粒子数据", initialdir=str(DATA.parent), filetypes=[("二进制数据", "*.bin"), ("所有文件", "*.*")])
+        if selected:
+            self.stop(silent=True)
+            self.data_var.set(selected)
+
+    def choose_output(self) -> None:
+        selected = filedialog.asksaveasfilename(title="选择视频保存位置", initialdir=str(DEFAULT_OUTPUT.parent), initialfile=Path(self.output_var.get()).name, defaultextension=".mp4", filetypes=[("MP4 视频", "*.mp4"), ("所有文件", "*.*")])
+        if selected:
+            self.output_var.set(selected)
+            self.play_btn.configure(state="normal" if Path(selected).exists() else "disabled")
+
+    def play_output(self) -> None:
+        """Open the finished MP4 in the user's default Windows video player."""
+        self.sync_paths()
+        if not self.output_path.exists():
+            messagebox.showinfo("还没有成片", "请先完成视频渲染。")
+            self.play_btn.configure(state="disabled")
+            return
+        try:
+            os.startfile(str(self.output_path))
+        except OSError as exc:
+            messagebox.showerror("无法播放", f"Windows 无法打开这个视频：\n{exc}")
+
+    def choose_export_dir(self) -> bool:
+        selected = filedialog.askdirectory(title="选择进度帧图片保存目录",
+                                           initialdir=self.export_dir_var.get())
+        if not selected:
+            return False
+        self.export_dir_var.set(selected)
+        return True
+
+    def toggle_frame_export(self) -> None:
+        if self.export_frames_var.get() and not self.choose_export_dir():
+            self.export_frames_var.set(False)
+
+    def export_current_frame(self) -> None:
+        if not PREVIEW.exists():
+            messagebox.showinfo("还没有画面", "请先预览或开始渲染，生成当前帧后再导出。")
+            return
+        selected = filedialog.asksaveasfilename(
+            title="导出当前帧", initialdir=self.export_dir_var.get(),
+            initialfile=f"infinite_voyage_frame_{self.frame_var.get():06d}.png",
+            defaultextension=".png", filetypes=[("PNG 图片", "*.png"), ("TIFF 图片", "*.tif;*.tiff")])
+        if not selected:
+            return
+        destination = Path(selected)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            if destination.suffix.lower() == ".png":
+                shutil.copy2(PREVIEW, destination)
+            else:
+                with Image.open(PREVIEW) as source:
+                    source.save(destination)
+            self.export_dir_var.set(str(destination.parent))
+        except OSError as exc:
+            messagebox.showerror("导出失败", str(exc))
+
+    def sync_paths(self) -> None:
+        self.csv_path = Path(self.csv_var.get().strip())
+        self.data_path = Path(self.data_var.get().strip())
+        self.output_path = Path(self.output_var.get().strip())
+
+    def video_duration_seconds(self, show_error: bool = False) -> float | None:
+        try:
+            value = float(self.duration_var.get().strip())
+            if not (value > 0.0 and value <= 86400.0):
+                raise ValueError
+            return value
+        except (ValueError, tk.TclError):
+            if show_error:
+                messagebox.showerror("时长无效", "视频时长必须是大于 0、且不超过 86400 的秒数。")
+            return None
+
+    def update_timing_summary(self) -> None:
+        seconds = self.video_duration_seconds(False)
+        if seconds is None:
+            self.frame_count_label.configure(text="请输入有效时长", fg="#ff6b7a")
+            return
+        frames = max(1, int(round(seconds * self.fps_var.get())))
+        self.frame_count_label.configure(text=f"{frames:,} 帧", fg="#55d7ff")
+
+    def load_frame_range(self) -> None:
+        try:
+            with Path(self.csv_var.get()).open("r", encoding="utf-8-sig", newline="") as handle:
+                rows = list(csv.DictReader(handle))
+            frames = [float(row["frame"]) for row in rows if row.get("frame")]
+            if frames:
+                self.csv_frame_start, self.csv_frame_end = min(frames), max(frames)
+                durations = []
+                for row in rows:
+                    try:
+                        value = float(row.get("dur", ""))
+                        if value > 0:
+                            durations.append(value)
+                    except (TypeError, ValueError):
+                        pass
+                if durations:
+                    self.csv_duration_seconds = durations[0]
+                else:
+                    reference_fps = 120.0
+                    for row in rows:
+                        try:
+                            candidate = float(row.get("fps", ""))
+                            if candidate > 0:
+                                reference_fps = candidate
+                                break
+                        except (TypeError, ValueError):
+                            pass
+                    self.csv_duration_seconds = max(1.0 / reference_fps,
+                                                    (self.csv_frame_end - self.csv_frame_start) / reference_fps)
+                shown = f"{self.csv_duration_seconds:.6f}".rstrip("0").rstrip(".")
+                self.duration_var.set(shown)
+                self.frame_var.set(int(round(self.csv_frame_start)))
+                self.timeline_slider.low = self.csv_frame_start
+                self.timeline_slider.high = max(self.csv_frame_start + 1.0, self.csv_frame_end)
+                self.timeline_slider.step = max(1.0, (self.csv_frame_end - self.csv_frame_start) / 1440.0)
+                self.timeline_slider.draw()
+                self.update_timing_summary()
+        except (OSError, ValueError, KeyError):
+            pass
+
+    def schedule_preview(self) -> None:
+        if not self.auto_preview_var.get() or self.mode != "idle" or self.closing:
+            return
+        if self.preview_timer:
+            self.root.after_cancel(self.preview_timer)
+        self.preview_timer = self.root.after(700, self.start_preview)
+
+    def write_effective_csv(self) -> Path:
+        """Write GUI-owned values over every CSV row; GUI values always win."""
+        self.sync_paths()
+        WORK.mkdir(parents=True, exist_ok=True)
+        source_script = self.generate_mode_csv()
+        with source_script.open("r", encoding="utf-8-sig", newline="") as source:
+            reader = csv.DictReader(source)
+            if not reader.fieldnames:
+                raise ValueError("CSV 缺少表头")
+            fields = list(reader.fieldnames)
+            source_rows = list(reader)
+            if self.canonical_option(self.record_mode_var.get()) == "关键帧文件" and self.free_keyframes:
+                for field in ("x","y","z","tx","ty","tz","fov","roll","iso"):
+                    if field not in fields: fields.append(field)
+                for captured in self.free_keyframes:
+                    row = next((item for item in source_rows if abs(float(item.get("frame") or 0)-captured["frame"])<1e-6), None)
+                    if row is None:
+                        row = dict(source_rows[0]) if source_rows else {field:"" for field in fields}; row["frame"] = str(captured["frame"]); source_rows.append(row)
+                    row.update({key:str(value) for key,value in captured.items()})
+                source_rows.sort(key=lambda item:float(item.get("frame") or 0))
+            odd_tile = lambda value: min((1, 3, 5), key=lambda item: abs(item - int(value)))
+            overrides = {
+                "webparity": 1 if self.web_parity_var.get() else 0,
+                "mode": "1" if self.canonical_option(self.mode_var.get()) == "连续结构" else "0",
+                "sample": self.sample_var.get(),
+                "iso_max": self.iso_var.get(), "delta_cutoff": self.delta_var.get(),
+                "colorlow": min(self.color_low_var.get(), self.color_high_var.get() - .01),
+                "colorhigh": max(self.color_high_var.get(), self.color_low_var.get() + .01),
+                "alphax1": self.alpha_x1_var.get(), "alphay0": self.alpha_y0_var.get(),
+                "alphay1": self.alpha_y1_var.get(), "alphax2": self.alpha_x2_var.get(),
+                "alphay2": self.alpha_y2_var.get(), "alphay3": self.alpha_y3_var.get(),
+                "boxwire": 1 if self.box_wireframe_var.get() else 0,
+                "halomarker": 1 if self.halo_marker_var.get() else 0,
+                "color": "|".join(color for _position, color in sorted(self.colormap)),
+                "colorpos": "|".join(f"{position:.6g}" for position, _color in sorted(self.colormap)),
+                "halox": self.halo_x_var.get(), "haloy": self.halo_y_var.get(), "haloz": self.halo_z_var.get(),
+                "r0": self.path_r0_var.get(), "rmid": self.path_rmid_var.get(), "rgod": self.path_rgod_var.get(),
+                "turns": self.path_turns_var.get(), "th0": self.path_phase_var.get(),
+                "tilex": odd_tile(self.tile_x_var.get()), "tiley": odd_tile(self.tile_y_var.get()),
+                "tilez": odd_tile(self.tile_z_var.get()),
+                "dur": self.video_duration_seconds(False) or self.csv_duration_seconds,
+            }
+            for field in overrides:
+                if field not in fields:
+                    fields.append(field)
+            dynamic_variables = dict(self.dynamic_visual_variables())
+            for field in dynamic_variables:
+                if field not in fields:
+                    fields.append(field)
+            rows = []
+            changed = lambda key: key in self.dynamic_visual_overrides or key not in self.loaded_dynamic_values
+            struct_changed = changed("structsize")
+            opacity_changed = changed("opacity")
+            view_changed = changed("viewrange")
+            for row in source_rows:
+                row.update({key: str(value) for key, value in overrides.items()})
+                for field, variable in dynamic_variables.items():
+                    if field in ("structsize", "opacity", "viewrange"):
+                        continue
+                    if changed(field) or row.get(field) in (None, ""):
+                        row[field] = str(variable.get())
+                try:
+                    camera = tuple(float(row[key]) for key in ("x", "y", "z"))
+                    target = tuple(float(row[key]) for key in ("tx", "ty", "tz"))
+                    distance = sum((a - b) ** 2 for a, b in zip(camera, target)) ** .5
+                    fov = max(1.0, float(row.get("fov") or 60.0))
+                    zoom_detail = max(.8, min(2.0, (25.0 / fov) ** .5))
+                    near_suppress = .30 + .70 * max(0.0, min(1.0, (distance - 25.0) / 100.0))
+                    if struct_changed or row.get("structsize") in (None,""):
+                        row["structsize"] = str(self.struct_var.get() * zoom_detail)
+                    if opacity_changed or row.get("opacity") in (None,""):
+                        row["opacity"] = str(self.opacity_var.get() * zoom_detail * near_suppress)
+                    if view_changed or row.get("viewrange") in (None,""):
+                        row["viewrange"] = str(max(self.view_var.get(), distance + 450.0))
+                except (KeyError, TypeError, ValueError):
+                    if struct_changed or row.get("structsize") in (None,""): row["structsize"] = str(self.struct_var.get())
+                    if opacity_changed or row.get("opacity") in (None,""): row["opacity"] = str(self.opacity_var.get())
+                    if view_changed or row.get("viewrange") in (None,""): row["viewrange"] = str(self.view_var.get())
+                try:
+                    row["iso"] = str(min(float(row.get("iso") or self.iso_var.get()), self.iso_var.get()))
+                except ValueError:
+                    row["iso"] = str(self.iso_var.get())
+                rows.append(row)
+        with EFFECTIVE_CSV.open("w", encoding="utf-8", newline="") as target:
+            writer = csv.DictWriter(target, fieldnames=fields, extrasaction="ignore", lineterminator="\n")
+            writer.writeheader(); writer.writerows(rows)
+        return EFFECTIVE_CSV
+
+    @staticmethod
+    def camera_path(path: Path) -> tuple[list[tuple[float, float, float]], tuple[float, float, float] | None]:
+        points: list[tuple[float, float, float]] = []
+        halo = None
+        with path.open("r", encoding="utf-8-sig", newline="") as source:
+            for row in csv.DictReader(source):
+                try:
+                    points.append(tuple(float(row[key]) for key in ("x", "y", "z")))
+                    if halo is None:
+                        halo = tuple(float(row[key]) for key in ("halox", "haloy", "haloz"))
+                except (KeyError, TypeError, ValueError):
+                    continue
+        return points, halo
+
+    def runtime_data(self, source: Path, script: Path, sample: float, delta: float,
+                     token: int) -> Path:
+        if source.stat().st_size <= 1_000_000_000:
+            return source
+        points, halo = self.camera_path(script)
+        def report(percent: float, label: str) -> None:
+            self.events.put((token, f"__CACHE__{percent:.3f}\t{label}"))
+        return prepare_particle_cache(source, PARTICLE_CACHE, sample, delta, report, points, halo)
+
+    def write_preview_csv(self) -> Path:
+        effective = self.write_effective_csv()
+        fields, rows, numeric = self.load_effective_table(effective)
+        wanted = self.frame_var.get()
+        nearest = min(rows, key=lambda item: abs(float(item.get("frame") or 0) - wanted))
+        first, second = dict(nearest), dict(nearest)
+        for field, samples in numeric.items():
+            first[field] = second[field] = f"{self._catmull(samples, wanted):.9g}"
+        if self.camera_override:
+            camera, target = self.camera_values()
+            for key, value in zip(("x", "y", "z"), camera): first[key] = second[key] = str(value)
+            for key, value in zip(("tx", "ty", "tz"), target): first[key] = second[key] = str(value)
+            first["fov"] = second["fov"] = str(self.cam_fov_var.get())
+            first["roll"] = second["roll"] = str(self.cam_roll_var.get())
+        first["frame"], second["frame"] = "0", "1"
+        with PREVIEW_CSV.open("w", encoding="utf-8", newline="") as target:
+            writer = csv.DictWriter(target, fieldnames=fields, lineterminator="\n")
+            writer.writeheader(); writer.writerows((first, second))
+        return PREVIEW_CSV
+
+    @staticmethod
+    def _catmull(samples: list[tuple[float, float]], frame: float) -> float:
+        if not samples:
+            return 0.0
+        if len(samples) == 1 or frame <= samples[0][0]:
+            return samples[0][1]
+        if frame >= samples[-1][0]:
+            return samples[-1][1]
+        hi = 0
+        while hi + 1 < len(samples) and samples[hi + 1][0] < frame:
+            hi += 1
+        f1, p1 = samples[hi]
+        f2, p2 = samples[hi + 1]
+        h1 = max(1e-9, f2 - f1)
+        d1 = (p2 - p1) / h1
+        def monotone_slope(d0: float, d1_: float, h0: float, h1_: float) -> float:
+            if d0 * d1_ <= 0.0:
+                return 0.0
+            w0, w1 = 2.0 * h1_ + h0, h1_ + 2.0 * h0
+            return (w0 + w1) / (w0 / d0 + w1 / d1_)
+        m1 = m2 = d1
+        if hi > 0:
+            f0, p0 = samples[hi - 1]
+            h0 = max(1e-9, f1 - f0)
+            m1 = monotone_slope((p1 - p0) / h0, d1, h0, h1)
+        if hi + 2 < len(samples):
+            f3, p3 = samples[hi + 2]
+            h2 = max(1e-9, f3 - f2)
+            m2 = monotone_slope(d1, (p3 - p2) / h2, h1, h2)
+        t = (frame - f1) / h1
+        t2, t3 = t * t, t * t * t
+        return ((2 * t3 - 3 * t2 + 1) * p1 + (t3 - 2 * t2 + t) * h1 * m1 +
+                (-2 * t3 + 3 * t2) * p2 + (t3 - t2) * h1 * m2)
+
+    def load_effective_table(self, path: Path) -> tuple[list[str], list[dict[str, str]], dict[str, list[tuple[float, float]]]]:
+        with path.open("r", encoding="utf-8-sig", newline="") as source:
+            reader = csv.DictReader(source)
+            fields, rows = list(reader.fieldnames or []), list(reader)
+        if len(rows) < 2:
+            raise ValueError("CSV 至少需要两个关键帧")
+        numeric: dict[str, list[tuple[float, float]]] = {}
+        for field in fields:
+            if field == "frame":
+                continue
+            values: list[tuple[float, float]] = []
+            for row in rows:
+                try:
+                    values.append((float(row["frame"]), float(row.get(field, ""))))
+                except (TypeError, ValueError):
+                    pass
+            if values:
+                values.sort(key=lambda item: item[0])
+                numeric[field] = values
+        return fields, rows, numeric
+
+    def write_chunk_csv(self, folder: Path, index: int, output_start: int, count: int,
+                        total_frames: int, source_start: float, source_end: float,
+                        fields: list[str], rows: list[dict[str, str]],
+                        numeric: dict[str, list[tuple[float, float]]]) -> Path:
+        path = folder / f"chunk_{index:05d}.csv"
+        first = rows[0]
+        output_rows = []
+        for local_frame in range(count + 1):
+            output_frame = output_start + local_frame
+            phase = min(1.0, max(0.0, output_frame / max(1, total_frames - 1)))
+            source_frame = source_start + phase * (source_end - source_start)
+            row = {field: first.get(field, "") for field in fields}
+            row["frame"] = str(local_frame)
+            for field, samples in numeric.items():
+                row[field] = f"{self._catmull(samples, source_frame):.9g}"
+            output_rows.append(row)
+        with path.open("w", encoding="utf-8", newline="") as target:
+            writer = csv.DictWriter(target, fieldnames=fields, lineterminator="\n")
+            writer.writeheader(); writer.writerows(output_rows)
+        return path
+
+    def validate_runtime(self) -> bool:
+        self.sync_paths()
+        missing = [path for path in (EXE, self.data_path, self.csv_path, FFMPEG) if not path.exists()]
+        if missing:
+            messagebox.showerror("缺少运行文件", "请保持 GUI 与已部署目录结构不变：\n" + "\n".join(map(str, missing)))
+            return False
+        return True
+
+    def base_command(self, output: Path, resolution: str, preset: str, crf: str,
+                     script: Path | None = None, fps: int | None = None,
+                     backend: str | None = None, data_path: Path | None = None) -> list[str]:
+        script = script or self.write_effective_csv()
+        return [str(EXE), "--backend", backend or self.backend_var.get(), "--data", str(data_path or self.data_path), "--script", str(script),
+                "--output", str(output), "--res", resolution, "--fps", str(fps if fps is not None else self.fps_var.get()),
+                "--ffmpeg", str(FFMPEG), "--crf", crf, "--preset", preset]
+
+    def start_preview(self) -> None:
+        if not self.csv_path or not self.validate_runtime():
+            return
+        self.preview_timer = None
+        PREVIEW.parent.mkdir(parents=True, exist_ok=True)
+        PREVIEW.unlink(missing_ok=True)
+        output = PREVIEW_VIDEO
+        output.unlink(missing_ok=True)
+        effective = self.write_effective_csv()
+        script = self.write_preview_csv()
+        self.generation += 1; token = self.generation
+        self.mode = "preview"
+        source, sample, delta = self.data_path, self.sample_var.get(), self.delta_var.get()
+        def prepare() -> None:
+            try:
+                runtime = self.runtime_data(source, script, sample, delta, token)
+                self.events.put((token, f"__PREVIEW_READY__{runtime}\t{script}\t{output}"))
+            except Exception as exc:
+                self.events.put((token, f"预览准备失败：{exc}")); self.events.put((token, "__EXIT__1"))
+        threading.Thread(target=prepare, daemon=True).start()
+        self.state.place_forget()
+
+    def start_render(self) -> None:
+        if not self.csv_path or not self.validate_runtime():
+            return
+        duration_seconds = self.video_duration_seconds(True)
+        if duration_seconds is None:
+            return
+        self.stop(silent=True)
+        output = self.output_path
+        output.parent.mkdir(parents=True, exist_ok=True)
+        self.progress.configure(mode="determinate")
+        self.progress["value"] = 0
+        self.metrics.configure(text="数据准备  0.00% · 正在检查路径 LOD 缓存")
+        self.generation += 1
+        token = self.generation
+        self.mode, self.paused, self.render_stage = "render", False, "preparing"
+        self.render_completed = self.render_total = 0
+        self.render_started = time.monotonic()
+        effective = self.write_effective_csv()
+        resolution, fps, backend = self.resolution_var.get(), self.fps_var.get(), self.backend_var.get()
+        hdr = self.dynamic_range_var.get().startswith("HDR10")
+        source, sample, delta = self.data_path, self.sample_var.get(), self.delta_var.get()
+        export_frames = self.export_frames_var.get()
+        export_dir = Path(self.export_dir_var.get())
+        threading.Thread(target=self.render_chunks, args=(token, effective, output, resolution, fps, backend,
+                                                          source, sample, delta, hdr, export_frames,
+                                                          export_dir, duration_seconds), daemon=True).start()
+        self.start_btn.configure(state="disabled")
+        self.pause_btn.configure(state="normal", text="暂停渲染")
+        self.stop_btn.configure(state="normal")
+        self.preview_btn.configure(state="disabled")
+        self.play_btn.configure(state="disabled")
+        self.show_render_state("渲染中", "#55d7ff")
+
+    def render_chunks(self, token: int, effective: Path, output: Path, resolution: str, fps: int, backend: str,
+                      source: Path, sample: float, delta: float, hdr: bool,
+                      export_frames: bool, export_dir: Path, duration_seconds: float) -> None:
+        """Render resumable short clips so legacy GPU builds expose real progress and live frames."""
+        job: Path | None = None
+        try:
+            runtime_data = self.runtime_data(source, effective, sample, delta, token)
+            fields, rows, numeric = self.load_effective_table(effective)
+            source_frames = [float(row["frame"]) for row in rows]
+            source_start, source_end = min(source_frames), max(source_frames)
+            if source_end <= source_start:
+                raise ValueError("CSV 帧范围无效")
+            total = max(1, int(round(duration_seconds * fps)))
+            job = WORK / f"render_job_{token}_{int(time.time())}"
+            job.mkdir(parents=True, exist_ok=True)
+            self.active_job = job
+            self.events.put((token, f"__TOTAL__{total},{source_start:.9g},{source_end:.9g},{duration_seconds:.9g}"))
+            clips: list[Path] = []
+            completed, index = 0, 0
+            while completed < total and token == self.generation:
+                count = 1 if completed == 0 else min(30, total - completed)
+                chunk_csv = self.write_chunk_csv(job, index, completed, count, total,
+                                                 source_start, source_end, fields, rows, numeric)
+                clip = job / f"chunk_{index:05d}.mp4"
+                started = time.monotonic()
+                self.events.put((token, f"__CHUNK_START__{completed},{count}"))
+                while True:
+                    optix_error = ""
+                    command = self.base_command(clip, resolution, "slow", "10", chunk_csv, fps, backend, runtime_data) + ["--chunk-frames", "200"]
+                    flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
+                    process = subprocess.Popen(command, cwd=PROJECT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                               text=True, encoding="utf-8", errors="replace", bufsize=1, creationflags=flags)
+                    self.process = process
+                    assert process.stdout
+                    for line in process.stdout:
+                        if line.strip():
+                            self.events.put((token, line))
+                            if "renderer init failed:" in line:
+                                optix_error = line.strip().split("renderer init failed:", 1)[-1].strip()
+                    code = process.wait()
+                    if code != 0 and backend == "optix" and token == self.generation:
+                        backend = "cuda"
+                        detail = f"：{optix_error}" if optix_error else ""
+                        self.events.put((token, f"OptiX 模块启动失败{detail}；已自动切换 CUDA 并继续渲染。"))
+                        continue
+                    break
+                if code != 0 or token != self.generation:
+                    self.events.put((token, f"__EXIT__{code if code else 1}"))
+                    return
+                clips.append(clip)
+                completed += count
+                elapsed = time.monotonic() - started
+                PREVIEW_NEXT.unlink(missing_ok=True)
+                extract = subprocess.run([str(FFMPEG), "-y", "-sseof", "-0.05", "-i", str(clip),
+                                          "-frames:v", "1", "-update", "1", str(PREVIEW_NEXT)],
+                                         capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
+                if extract.returncode == 0 and PREVIEW_NEXT.exists():
+                    os.replace(PREVIEW_NEXT, PREVIEW)
+                    if export_frames:
+                        export_dir.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(PREVIEW, export_dir / f"frame_{completed:06d}.png")
+                self.events.put((token, f"__CHUNK_DONE__{completed},{total},{elapsed:.6f},{count}"))
+                index += 1
+            if token != self.generation:
+                return
+            concat = job / "clips.txt"
+            concat.write_text("".join(f"file '{clip.as_posix()}'\n" for clip in clips), encoding="utf-8")
+            self.events.put((token, "__MERGING__"))
+            merged_output = job / "merged_sdr.mp4" if hdr else output
+            merge = subprocess.Popen([str(FFMPEG), "-y", "-f", "concat", "-safe", "0", "-i", str(concat),
+                                      "-c", "copy", "-brand", "mp42", "-movflags", "+faststart",
+                                      "-metadata:s:v:0", "handler_name=VideoHandler",
+                                      "-progress", "pipe:1", "-nostats",
+                                      str(merged_output)],
+                                     cwd=PROJECT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                     text=True, encoding="utf-8", errors="replace", creationflags=subprocess.CREATE_NO_WINDOW)
+            self.process = merge
+            if merge.stdout:
+                for line in merge.stdout:
+                    if line.strip():
+                        self.events.put((token, line))
+            merge_code = merge.wait()
+            if merge_code != 0 or not hdr:
+                self.events.put((token, f"__EXIT__{merge_code}"))
+                return
+            self.events.put((token, "__HDR__"))
+            grade = ("curves=all='0/0 0.04/0.10 0.18/0.32 0.55/0.63 0.82/0.80 1/0.88',"
+                     "colorbalance=bs=.08:bm=.04:rs=-.025,"
+                     "zscale=pin=bt709:tin=bt709:min=bt709:rin=limited:p=bt2020:t=smpte2084:"
+                     "m=bt2020nc:r=limited:npl=1000:d=error_diffusion,format=p010le")
+            common = [str(FFMPEG), "-y", "-i", str(merged_output), "-vf", grade,
+                      "-color_primaries", "bt2020", "-color_trc", "smpte2084",
+                      "-colorspace", "bt2020nc", "-tag:v", "hvc1",
+                      "-metadata:s:v:0", "master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,50)",
+                      "-metadata:s:v:0", "max-cll=1000,400", "-movflags", "+faststart",
+                      "-progress", "pipe:1", "-nostats"]
+            hdr_command = common + ["-c:v", "hevc_nvenc", "-profile:v", "main10", "-preset", "p6",
+                                    "-tune", "hq", "-rc", "vbr", "-cq", "16", "-b:v", "0", str(output)]
+            hdr_process = subprocess.Popen(hdr_command, cwd=PROJECT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                           text=True, encoding="utf-8", errors="replace",
+                                           creationflags=subprocess.CREATE_NO_WINDOW)
+            self.process = hdr_process
+            if hdr_process.stdout:
+                for line in hdr_process.stdout:
+                    if line.strip(): self.events.put((token, line))
+            hdr_code = hdr_process.wait()
+            if hdr_code != 0 and token == self.generation:
+                self.events.put((token, "NVENC HDR 编码失败，改用软件 HEVC Main10。"))
+                fallback = common + ["-c:v", "libx265", "-pix_fmt", "yuv420p10le", "-crf", "16",
+                                     "-preset", "medium", "-x265-params",
+                                     "hdr-opt=1:repeat-headers=1:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:max-cll=1000,400",
+                                     str(output)]
+                hdr_process = subprocess.Popen(fallback, cwd=PROJECT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                               text=True, encoding="utf-8", errors="replace",
+                                               creationflags=subprocess.CREATE_NO_WINDOW)
+                self.process = hdr_process
+                if hdr_process.stdout:
+                    for line in hdr_process.stdout:
+                        if line.strip(): self.events.put((token, line))
+                hdr_code = hdr_process.wait()
+            self.events.put((token, f"__EXIT__{hdr_code}"))
+        except Exception as exc:
+            self.events.put((token, f"渲染调度失败：{exc}"))
+            self.events.put((token, "__EXIT__1"))
+        finally:
+            if job is not None:
+                self.remove_render_job(job)
+            if self.active_job == job:
+                self.active_job = None
+
+    def launch(self, command: list[str], mode: str, preview_video: Path | None = None) -> None:
+        self.generation += 1
+        token = self.generation
+        self.mode, self.paused = mode, False
+        flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
+        self.process = subprocess.Popen(command, cwd=PROJECT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                        text=True, encoding="utf-8", errors="replace", bufsize=1, creationflags=flags)
+        self.stop_btn.configure(state="normal")
+        self.append(("预览：" if mode == "preview" else "渲染：") + " ".join(f'"{x}"' if " " in x else x for x in command))
+        threading.Thread(target=self.read_output, args=(self.process, token, mode, preview_video, command), daemon=True).start()
+
+    def read_output(self, process: subprocess.Popen[str], token: int, mode: str,
+                    preview_video: Path | None, command: list[str]) -> None:
+        while True:
+            optix_error = ""
+            assert process.stdout
+            for line in process.stdout:
+                self.events.put((token, line))
+                if "renderer init failed:" in line:
+                    optix_error = line.strip().split("renderer init failed:", 1)[-1].strip()
+            code = process.wait()
+            backend_index = command.index("--backend") + 1
+            if code != 0 and command[backend_index] == "optix" and token == self.generation:
+                command = list(command); command[backend_index] = "cuda"
+                detail = f"：{optix_error}" if optix_error else ""
+                self.events.put((token, f"OptiX 模块启动失败{detail}；预览已自动切换 CUDA。"))
+                flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
+                process = subprocess.Popen(command, cwd=PROJECT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                           text=True, encoding="utf-8", errors="replace", bufsize=1, creationflags=flags)
+                self.process = process
+                continue
+            break
+        if code == 0 and mode == "preview" and preview_video:
+            extract = subprocess.run([str(FFMPEG), "-y", "-i", str(preview_video), "-frames:v", "1", "-update", "1", str(PREVIEW)],
+                                     capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
+            if extract.returncode != 0:
+                code = extract.returncode
+        if preview_video == PREVIEW_VIDEO:
+            try:
+                PREVIEW_VIDEO.unlink(missing_ok=True)
+            except OSError:
+                pass
+        self.events.put((token, f"__EXIT__{code}"))
+
+    def toggle_pause(self) -> None:
+        if self.mode != "render" or not self.process or self.process.poll() is not None:
+            return
+        kernel32, ntdll = ctypes.WinDLL("kernel32", use_last_error=True), ctypes.WinDLL("ntdll")
+        handle = kernel32.OpenProcess(0x0800, False, self.process.pid)
+        if not handle:
+            messagebox.showerror("暂停失败", f"无法打开渲染进程（错误 {ctypes.get_last_error()}）")
+            return
+        try:
+            result = ntdll.NtResumeProcess(handle) if self.paused else ntdll.NtSuspendProcess(handle)
+        finally:
+            kernel32.CloseHandle(handle)
+        if result != 0:
+            messagebox.showerror("控制失败", f"Windows 进程控制返回 {result}")
+            return
+        self.paused = not self.paused
+        self.pause_btn.configure(text="继续渲染" if self.paused else "暂停渲染")
+        self.show_render_state("已暂停" if self.paused else "渲染中", "#f4c86a" if self.paused else "#55d7ff")
+
+    @staticmethod
+    def remove_render_job(path: Path) -> None:
+        """Remove only renderer-owned job folders directly below WORK."""
+        try:
+            candidate = path.resolve()
+            work = WORK.resolve()
+            if candidate.parent == work and candidate.name.startswith("render_job_"):
+                for _attempt in range(3):
+                    shutil.rmtree(candidate, ignore_errors=True)
+                    if not candidate.exists():
+                        break
+                    time.sleep(.1)
+        except OSError:
+            pass
+
+    def cleanup_temporary_videos(self) -> None:
+        """Drop temporary MP4 transport files while preserving final output and PNG frame cache."""
+        for video in (PREVIEW_VIDEO, WORK / "dm_halo_interactive_preview.mp4"):
+            if video.resolve().parent != WORK.resolve():
+                continue
+            for _attempt in range(3):
+                try:
+                    video.unlink(missing_ok=True)
+                    break
+                except PermissionError:
+                    try:
+                        os.chmod(video, 0o600)
+                    except OSError:
+                        pass
+                    time.sleep(.1)
+                except OSError:
+                    break
+        try:
+            for job in WORK.glob("render_job_*"):
+                self.remove_render_job(job)
+        except OSError:
+            pass
+        try:
+            PREVIEW_NEXT.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    def stop(self, silent: bool = False) -> None:
+        process = self.process
+        if process and process.poll() is None:
+            subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
+        self.generation += 1
+        self.process, self.mode, self.paused, self.render_stage = None, "idle", False, "idle"
+        self.pause_btn.configure(state="disabled", text="暂停渲染")
+        self.stop_btn.configure(state="disabled")
+        self.preview_btn.configure(state="normal")
+        self.start_btn.configure(state="normal" if self.csv_path else "disabled")
+        self.play_btn.configure(state="normal" if self.output_path.exists() else "disabled")
+        if not silent:
+            self.state.place_forget()
+
+    def poll(self) -> None:
+        try:
+            while True:
+                token, line = self.events.get_nowait()
+                if token != self.generation:
+                    continue
+                if line.startswith("__EXIT__"):
+                    code, finished_mode = int(line[8:]), self.mode
+                    self.process, self.mode, self.render_stage = None, "idle", "idle"
+                    self.stop_btn.configure(state="disabled")
+                    self.pause_btn.configure(state="disabled", text="暂停渲染")
+                    self.preview_btn.configure(state="normal")
+                    self.start_btn.configure(state="normal" if self.csv_path else "disabled")
+                    if finished_mode == "preview":
+                        self.state.place_forget()
+                    else:
+                        if code == 0:
+                            self.progress["value"] = 100
+                            self.metrics.configure(text="100.00% · HDR/视频文件已写入")
+                            self.play_btn.configure(state="normal" if self.output_path.exists() else "disabled")
+                        self.show_render_state("渲染完成" if code == 0 else f"渲染失败 · {code}",
+                                               "#77e6a0" if code == 0 else "#ff6b7a")
+                    continue
+                if line.startswith("__CACHE__"):
+                    payload = line[9:].split("\t", 1)
+                    percent, label = float(payload[0]), payload[1]
+                    self.progress["value"] = percent
+                    self.metrics.configure(text=f"数据准备  {percent:6.2f}% · {label}")
+                    continue
+                if line.startswith("__PREVIEW_READY__"):
+                    runtime, script, output = map(Path, line[17:].split("\t"))
+                    command = self.base_command(output, "960x540", "ultrafast", "18", script,
+                                                backend=self.backend_var.get(), data_path=runtime)
+                    self.mode = "idle"
+                    self.launch(command, "preview", output)
+                    continue
+                if line.startswith("__TOTAL__"):
+                    total, source_start, source_end, seconds = line[9:].split(",")
+                    self.render_total = int(total)
+                    self.render_source_start, self.render_source_end = float(source_start), float(source_end)
+                    self.render_stage = "gpu"
+                    self.progress["value"] = 0
+                    self.metrics.configure(text=f"GPU 渲染  0.00% · 0 / {self.render_total} 帧 · {float(seconds):g} s")
+                    continue
+                if line.startswith("__CHUNK_START__"):
+                    self.render_completed, self.render_chunk_size = map(int, line[15:].split(","))
+                    self.chunk_started = time.monotonic()
+                    continue
+                if line.startswith("__CHUNK_DONE__"):
+                    completed, total, elapsed, count = line[14:].split(",")
+                    self.render_completed, self.render_total = int(completed), int(total)
+                    measured = float(elapsed) / max(1, int(count))
+                    self.seconds_per_frame = measured if not self.seconds_per_frame else .7 * self.seconds_per_frame + .3 * measured
+                    percent = 100 * self.render_completed / self.render_total
+                    self.progress["value"] = percent
+                    eta = (self.render_total - self.render_completed) * self.seconds_per_frame
+                    self.metrics.configure(text=f"GPU 渲染  {percent:6.2f}% · 帧 {self.render_completed} / {self.render_total} · 剩余 {duration(eta)}")
+                    phase = self.render_completed / max(1, self.render_total)
+                    source_frame = self.render_source_start + phase * (self.render_source_end - self.render_source_start)
+                    self.frame_var.set(int(round(source_frame)))
+                    continue
+                if line.startswith("__MERGING__"):
+                    self.render_stage = "merge"
+                    self.progress["value"] = 0
+                    self.metrics.configure(text="视频合并  0.00% · 正在合并 MP4")
+                    self.show_render_state("正在合并视频", "#f4c86a")
+                    continue
+                if line.startswith("__HDR__"):
+                    self.render_stage = "hdr"
+                    self.progress["value"] = 0
+                    self.metrics.configure(text="HDR10 编码  0.00% · 正在生成主片")
+                    self.show_render_state("正在编码 HDR10", "#f4c86a")
+                    continue
+                match = PROGRESS.search(line)
+                if match:
+                    frame, total = int(match[1]), int(match[2])
+                    percent, elapsed, fps, eta = map(float, match.groups()[2:])
+                    self.progress["value"] = percent
+                    self.metrics.configure(text=f"GPU 渲染  {percent:6.2f}% · 帧 {frame} / {total} · {fps:6.2f} fps · 剩余 {duration(eta)}")
+                elif line.startswith("out_time_us=") and self.render_total and self.fps_var.get() > 0:
+                    try:
+                        seconds = int(line.split("=", 1)[1]) / 1_000_000
+                        percent = min(100.0, 100.0 * seconds / (self.render_total / self.fps_var.get()))
+                        stage = "HDR10 编码" if self.render_stage == "hdr" else "视频合并"
+                        self.progress["value"] = percent
+                        self.metrics.configure(text=f"{stage}  {percent:6.2f}%")
+                    except ValueError:
+                        pass
+                elif line.strip():
+                    self.append(line)
+        except queue.Empty:
+            pass
+        if (self.mode == "render" and self.render_stage == "gpu" and self.render_total
+                and self.seconds_per_frame and not self.paused):
+            estimate = self.render_completed + min(self.render_chunk_size * .95,
+                                                   (time.monotonic() - self.chunk_started) / self.seconds_per_frame)
+            percent = 100 * estimate / self.render_total
+            self.progress["value"] = percent
+            eta = (self.render_total - estimate) * self.seconds_per_frame
+            self.metrics.configure(text=f"GPU 渲染  {percent:6.2f}% · 帧约 {int(estimate)} / {self.render_total} · 剩余 {duration(eta)}")
+        self.refresh_preview()
+        if not self.closing:
+            self.root.after(100, self.poll)
+
+    def refresh_preview(self) -> None:
+        try:
+            mtime = PREVIEW.stat().st_mtime_ns
+            if mtime == self.preview_mtime:
+                return
+            with Image.open(PREVIEW) as source:
+                self.preview_source = source.convert("RGB").copy()
+            self.preview_mtime = mtime
+            self.draw_preview_image()
+        except (FileNotFoundError, OSError, tk.TclError):
+            pass
+
+    def schedule_preview_resize(self, _event=None) -> None:
+        if self.preview_resize_timer:
+            self.root.after_cancel(self.preview_resize_timer)
+        self.preview_resize_timer = self.root.after(80, self.draw_preview_image)
+
+    def draw_preview_image(self) -> None:
+        self.preview_resize_timer = None
+        if not self.preview_source:
+            return
+        width = max(1, self.preview.winfo_width())
+        height = max(1, self.preview.winfo_height())
+        source_width, source_height = self.preview_source.size
+        # Width is authoritative: the picture always touches both side edges.
+        target_height = max(1, round(source_height * width / source_width))
+        rendered = self.preview_source.resize((width, target_height), Image.Resampling.LANCZOS)
+        self.photo = ImageTk.PhotoImage(rendered)
+        self.preview.delete("rendered")
+        self.preview.delete("placeholder")
+        self.preview.create_image(width // 2, height // 2, image=self.photo, anchor="center", tags="rendered")
+        self.preview.tag_lower("rendered")
+
+    def close(self) -> None:
+        self.closing = True
+        self.stop(silent=True)
+        self.cleanup_temporary_videos()
+        self.root.destroy()
+
+    def run(self) -> None:
+        self.root.mainloop()
+
+
+if __name__ == "__main__":
+    RenderWindow().run()

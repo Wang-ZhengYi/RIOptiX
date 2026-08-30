@@ -1,0 +1,43 @@
+# Build and release output
+/dist/
+/renderer/build*/
+/renderer/cmake-build*/
+*.obj
+*.o
+*.pdb
+*.ilk
+*.exp
+*.lib
+*.dll
+*.exe
+
+# Toolchains and local environments
+/.tools/
+/.python_packages/
+/.venv/
+/venv/
+node_modules/
+
+# Data, renders and caches
+/data/
+*.bin
+*.npy
+*.npz
+*.fits
+*.mp4
+*.mov
+*.mkv
+*.png
+*.ppm
+*.zip
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Local state
+.vscode/
+.idea/
+*.user
+*.suo
+Thumbs.db
+.DS_Store
