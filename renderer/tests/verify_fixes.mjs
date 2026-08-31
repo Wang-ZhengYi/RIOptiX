@@ -48,6 +48,18 @@ assert(guiSource.includes("begin_camera_drag") && guiSource.includes("camera_key
 assert(guiSource.includes("render_color_anchors") && guiSource.includes("add_color_anchor"), "desktop colour editor is missing");
 assert(guiSource.includes("generate_mode_csv") && guiSource.includes('"预设路径"') && guiSource.includes('"自由操作"'), "desktop path modes are missing");
 assert(guiSource.includes("capture_camera_keyframe"), "interactive camera keyframe capture is missing");
+assert(guiSource.includes("_render_realtime_frame") && guiSource.includes("request_realtime_preview"), "lightweight realtime preview is missing");
+assert(guiSource.includes("begin_blender_drag") && guiSource.includes('mode = "pan"') && guiSource.includes('else "dolly"'), "Blender-style viewport navigation is missing");
+assert(guiSource.includes("XInputGetState") && guiSource.includes("apply_gamepad_camera"), "Xbox XInput navigation is missing");
+assert(guiSource.includes("gamepad_stick") && guiSource.includes("gamepad_response_curve_var") && guiSource.includes("gamepad_look_sensitivity_var") && guiSource.includes("gamepad_move_sensitivity_var"), "radial analog sensitivity control is missing");
+assert(guiSource.includes("gamepad_left_deadzone_var") && guiSource.includes("gamepad_right_deadzone_var") && guiSource.includes("gamepad_trigger_deadzone_var"), "configurable controller deadzones are missing");
+assert(guiSource.includes("binding_vars") && guiSource.includes("binding_code") && guiSource.includes("BUTTON_CHOICES"), "controller button remapping is missing");
+assert(guiSource.includes("fullscreen_resolution_var") && guiSource.includes("preview_refresh_rate_var") && guiSource.includes("preview_refresh_ms"), "fullscreen preview display settings are missing");
+assert(guiSource.includes("XInputSetState") && guiSource.includes("gamepad_vibration_strength_var"), "controller vibration settings are missing");
+assert(guiSource.includes("toggle_path_recording") && guiSource.includes("save_recorded_path"), "gamepad path recording is missing");
+assert(guiSource.includes("save_current_position") && guiSource.includes("restore_previous_position"), "five-slot camera position history is missing");
+assert(guiSource.includes("draw_gamepad_overlay") && guiSource.includes("hud_items"), "controller HUD is missing");
+assert(guiSource.includes("export_gamepad_snapshot") && guiSource.includes("RIOptiX_x"), "coordinate-named controller snapshot export is missing");
 assert(guiSource.includes("dynamic_visual_variables") && guiSource.includes("dynamic_visual_overrides"), "untouched CSV visual curves are not preserved");
 assert(guiSource.includes('("bloomstrength", self.bloom_strength_var)') && guiSource.includes('("bloomradius", self.bloom_radius_var)'), "bloom controls do not follow CSV keyframes");
 assert(guiSource.includes('("关键帧 CSV", self.csv_var, self.choose_csv)') && !guiSource.includes('section("文件与路径'), "source paths are not visible in OUTPUT");

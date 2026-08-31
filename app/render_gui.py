@@ -17,7 +17,8 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import colorchooser, filedialog, messagebox, ttk
 
-from PIL import Image, ImageTk
+import numpy as np
+from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageTk
 
 from particle_cache import prepare_particle_cache
 
@@ -50,11 +51,47 @@ DEFAULT_OUTPUT = Path.home() / "Videos" / "RIOptiX" / "rioptix_render.mp4"
 WORK = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "RIOptiX"
 HARDWARE_CONFIG = WORK / "hardware.json"
 LANGUAGE_CONFIG = WORK / "ui_language.txt"
+CONTROLLER_CONFIG = WORK / "controller.json"
+RECORDED_PATHS = Path.home() / "Documents" / "RIOptiX" / "paths"
+
+
+class XInputGamepad(ctypes.Structure):
+    _fields_ = [
+        ("wButtons", ctypes.c_ushort), ("bLeftTrigger", ctypes.c_ubyte),
+        ("bRightTrigger", ctypes.c_ubyte), ("sThumbLX", ctypes.c_short),
+        ("sThumbLY", ctypes.c_short), ("sThumbRX", ctypes.c_short),
+        ("sThumbRY", ctypes.c_short),
+    ]
+
+
+class XInputState(ctypes.Structure):
+    _fields_ = [("dwPacketNumber", ctypes.c_ulong), ("Gamepad", XInputGamepad)]
+
+
+class XInputVibration(ctypes.Structure):
+    _fields_ = [("wLeftMotorSpeed", ctypes.c_ushort), ("wRightMotorSpeed", ctypes.c_ushort)]
+
+
+XINPUT_DPAD_UP, XINPUT_DPAD_DOWN = 0x0001, 0x0002
+XINPUT_DPAD_LEFT, XINPUT_DPAD_RIGHT = 0x0004, 0x0008
+XINPUT_MENU, XINPUT_VIEW = 0x0010, 0x0020
+XINPUT_L3, XINPUT_R3 = 0x0040, 0x0080
+XINPUT_LB, XINPUT_RB = 0x0100, 0x0200
+XINPUT_A, XINPUT_B, XINPUT_X, XINPUT_Y = 0x1000, 0x2000, 0x4000, 0x8000
+XINPUT_LT_VIRTUAL, XINPUT_RT_VIRTUAL = 0x10000, 0x20000
+BUTTON_CODES = {
+    "A": XINPUT_A, "B": XINPUT_B, "X": XINPUT_X, "Y": XINPUT_Y,
+    "LB": XINPUT_LB, "RB": XINPUT_RB, "LT": XINPUT_LT_VIRTUAL, "RT": XINPUT_RT_VIRTUAL,
+    "L3": XINPUT_L3, "R3": XINPUT_R3, "菜单": XINPUT_MENU, "视图": XINPUT_VIEW,
+    "十字上": XINPUT_DPAD_UP, "十字下": XINPUT_DPAD_DOWN,
+    "十字左": XINPUT_DPAD_LEFT, "十字右": XINPUT_DPAD_RIGHT,
+}
+BUTTON_CHOICES = tuple(BUTTON_CODES)
 
 ZH_EN = {
-    "拖动时间轴或调整参数生成预览": "Drag the timeline or change a parameter to preview",
-    "左键旋转 · 滚轮缩放 · 右键平移 · W/A/S/D 移动 · Shift/Ctrl 升降 · 方向键转视角": "LMB orbit · Wheel zoom · RMB pan · W/A/S/D move · Shift/Ctrl lift · Arrows look",
-    "刷新帧": "Refresh frame", "等待渲染": "Ready", "● 开始渲染": "● Start render",
+    "拖动时间轴或调整参数生成预览": "Move the camera or timeline for realtime preview",
+    "中键旋转 · Shift+中键平移 · Ctrl+中键推拉 · 滚轮缩放": "MMB orbit · Shift+MMB pan · Ctrl+MMB dolly · Wheel zoom",
+    "渲染预览": "Render preview", "等待渲染": "Ready", "● 开始渲染": "● Start render",
     "暂停": "Pause", "暂停渲染": "Pause render", "继续渲染": "Resume render", "停止": "Stop",
     "▶ 播放成片": "▶ Play video", "关闭窗口将停止当前任务": "Closing the window stops the active job",
     "摄像机  /  CAMERA": "CAMERA", "位置 X/Y/Z": "Position X/Y/Z", "目标 X/Y/Z": "Target X/Y/Z",
@@ -78,11 +115,27 @@ ZH_EN = {
     "动态范围": "Dynamic range", "H.264 直放 · HDR 需 HEVC": "H.264 compatible · HDR requires HEVC",
     "自动预览": "Auto preview", "视频时长": "Duration", "导出当前帧…": "Export current frame…",
     "自动保存进度帧": "Save progress frames", "选择目录…": "Choose folder…",
+    "启用 Xbox 手柄": "Enable Xbox gamepad", "预览全屏": "Fullscreen preview",
+    "视角灵敏度": "Look sensitivity", "移动灵敏度": "Move sensitivity",
+    "手柄设置  /  CONTROLLER": "CONTROLLER", "左摇杆死区": "Left-stick deadzone",
+    "右摇杆死区": "Right-stick deadzone", "扳机死区": "Trigger deadzone",
+    "响应曲线": "Response curve", "视角加速度": "Look acceleration",
+    "移动加速度": "Move acceleration", "反转视角 X": "Invert look X",
+    "反转视角 Y": "Invert look Y", "交换摇杆": "Swap sticks",
+    "启用震动": "Enable vibration", "震动强度": "Vibration strength",
+    "全屏分辨率": "Fullscreen resolution", "预览刷新率": "Preview refresh rate",
+    "按键绑定": "Button bindings", "截图 / 确认": "Snapshot / confirm",
+    "路径录制": "Path recording", "保存位置": "Save position",
+    "返回位置 / 返回": "Recall position / back", "HUD 菜单": "HUD menu",
+    "全屏切换": "Toggle fullscreen", "左翻滚": "Roll left", "右翻滚": "Roll right",
+    "桌面原生": "Desktop native",
+    "实时预览": "Realtime preview", "原生预览": "Native preview",
+    "路径录制中": "Recording path", "路径已保存": "Path saved",
     "关键帧文件": "Keyframe file", "预设路径": "Preset path", "自由操作": "Free camera",
     "连续结构": "Continuous structure", "离散粒子": "Discrete particles", "Windows 兼容 · H.264": "Windows compatible · H.264",
 }
 EN_ZH = {english: chinese for chinese, english in ZH_EN.items()}
-OPTION_EN = {key: ZH_EN[key] for key in ("关键帧文件", "预设路径", "自由操作", "连续结构", "离散粒子", "Windows 兼容 · H.264")}
+OPTION_EN = {key: ZH_EN[key] for key in ("关键帧文件", "预设路径", "自由操作", "连续结构", "离散粒子", "Windows 兼容 · H.264", "桌面原生")}
 
 
 def load_hardware_profile() -> dict[str, object]:
@@ -262,6 +315,7 @@ class RenderWindow:
         self.root.minsize(900, 700)
         self.root.configure(bg="#080b12")
         self.root.protocol("WM_DELETE_WINDOW", self.close)
+        self.root.bind("<Escape>", lambda _event: (self.fullscreen_preview_var.set(False), self.apply_preview_fullscreen()))
         try:
             saved_language = LANGUAGE_CONFIG.read_text(encoding="utf-8-sig").strip().lower()
         except OSError:
@@ -357,6 +411,58 @@ class RenderWindow:
         self.preview_source: Image.Image | None = None
         self.preview_resize_timer: str | None = None
         self.preview_mtime = 0
+        self.preview_kind = "realtime"
+        self.realtime_points: np.ndarray | None = None
+        self.realtime_density: np.ndarray | None = None
+        self.realtime_source: Path | None = None
+        self.realtime_loading = False
+        self.realtime_generation = 0
+        self.realtime_worker_active = False
+        self.realtime_pending = False
+        self.realtime_results: queue.Queue[tuple[int, Image.Image]] = queue.Queue(maxsize=2)
+        self.realtime_timer: str | None = None
+        self.gamepad_enabled_var = tk.BooleanVar(value=True)
+        self.fullscreen_preview_var = tk.BooleanVar(value=False)
+        self.gamepad_look_sensitivity_var = tk.DoubleVar(value=1.0)
+        self.gamepad_move_sensitivity_var = tk.DoubleVar(value=1.0)
+        self.gamepad_left_deadzone_var = tk.DoubleVar(value=.21)
+        self.gamepad_right_deadzone_var = tk.DoubleVar(value=.21)
+        self.gamepad_trigger_deadzone_var = tk.DoubleVar(value=.05)
+        self.gamepad_response_curve_var = tk.DoubleVar(value=1.45)
+        self.gamepad_look_acceleration_var = tk.DoubleVar(value=.25)
+        self.gamepad_move_acceleration_var = tk.DoubleVar(value=.20)
+        self.gamepad_invert_x_var = tk.BooleanVar(value=False)
+        self.gamepad_invert_y_var = tk.BooleanVar(value=False)
+        self.gamepad_swap_sticks_var = tk.BooleanVar(value=False)
+        self.gamepad_vibration_var = tk.BooleanVar(value=True)
+        self.gamepad_vibration_strength_var = tk.DoubleVar(value=.35)
+        self.fullscreen_resolution_var = tk.StringVar(value="桌面原生")
+        self.preview_refresh_rate_var = tk.IntVar(value=60)
+        self.binding_vars = {
+            "snapshot": tk.StringVar(value="A"), "record": tk.StringVar(value="Y"),
+            "save": tk.StringVar(value="X"), "recall": tk.StringVar(value="B"),
+            "hud": tk.StringVar(value="菜单"), "fullscreen": tk.StringVar(value="视图"),
+            "roll_left": tk.StringVar(value="LB"), "roll_right": tk.StringVar(value="RB"),
+        }
+        self.gamepad_dll = None
+        self.gamepad_connected = False
+        self.gamepad_buttons = 0
+        self.gamepad_last_poll = time.monotonic()
+        self.gamepad_b_pressed_at = 0.0
+        self.gamepad_b_menu_opened = False
+        self.saved_positions: list[dict[str, object]] = []
+        self.saved_recall_index = -1
+        self.gamepad_hud_open = False
+        self.gamepad_hud_editing = False
+        self.gamepad_hud_index = 0
+        self.position_menu_open = False
+        self.position_menu_index = 0
+        self.path_recording = False
+        self.path_record_started = 0.0
+        self.path_record_last_sample = -1.0
+        self.recorded_path: list[dict[str, object]] = []
+        self.controller_save_timer: str | None = None
+        self.gamepad_vibration_timer: str | None = None
         self.render_completed = self.render_total = self.render_chunk_size = 0
         self.csv_frame_start, self.csv_frame_end = 0.0, 14400.0
         self.csv_duration_seconds = 120.0
@@ -366,12 +472,75 @@ class RenderWindow:
         self.seconds_per_frame = 0.0
         self.paused = self.closing = False
         self.active_job: Path | None = None
+        self.load_controller_config()
         self._build()
+        self.install_controller_config_traces()
         self.cam_fov_var.trace_add("write", self.sync_focal_from_fov)
         self.load_frame_range()
         self.load_panel_from_csv()
         self.read_current_camera(schedule=False)
+        self.initialize_gamepad()
+        if self.fullscreen_preview_var.get():
+            self.root.after(0, self.apply_preview_fullscreen)
+        self.request_realtime_preview(immediate=True)
         self.root.after(100, self.poll)
+        self.root.after(16, self.poll_gamepad)
+
+    def controller_variables(self) -> dict[str, tk.Variable]:
+        values: dict[str, tk.Variable] = {
+            "enabled": self.gamepad_enabled_var, "fullscreen": self.fullscreen_preview_var,
+            "look_sensitivity": self.gamepad_look_sensitivity_var,
+            "move_sensitivity": self.gamepad_move_sensitivity_var,
+            "left_deadzone": self.gamepad_left_deadzone_var,
+            "right_deadzone": self.gamepad_right_deadzone_var,
+            "trigger_deadzone": self.gamepad_trigger_deadzone_var,
+            "response_curve": self.gamepad_response_curve_var,
+            "look_acceleration": self.gamepad_look_acceleration_var,
+            "move_acceleration": self.gamepad_move_acceleration_var,
+            "invert_x": self.gamepad_invert_x_var, "invert_y": self.gamepad_invert_y_var,
+            "swap_sticks": self.gamepad_swap_sticks_var, "vibration": self.gamepad_vibration_var,
+            "vibration_strength": self.gamepad_vibration_strength_var,
+            "fullscreen_resolution": self.fullscreen_resolution_var,
+            "preview_refresh_rate": self.preview_refresh_rate_var,
+        }
+        values.update({f"binding_{name}": variable for name, variable in self.binding_vars.items()})
+        return values
+
+    def load_controller_config(self) -> None:
+        try:
+            values = json.loads(CONTROLLER_CONFIG.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError, TypeError):
+            return
+        if not isinstance(values, dict):
+            return
+        for key, variable in self.controller_variables().items():
+            if key in values:
+                try:
+                    variable.set(values[key])
+                except tk.TclError:
+                    pass
+
+    def install_controller_config_traces(self) -> None:
+        for variable in self.controller_variables().values():
+            variable.trace_add("write", lambda *_args: self.schedule_controller_config_save())
+
+    def schedule_controller_config_save(self) -> None:
+        if self.closing:
+            return
+        if self.controller_save_timer:
+            self.root.after_cancel(self.controller_save_timer)
+        self.controller_save_timer = self.root.after(300, self.save_controller_config)
+
+    def save_controller_config(self) -> None:
+        self.controller_save_timer = None
+        WORK.mkdir(parents=True, exist_ok=True)
+        values = {key: variable.get() for key, variable in self.controller_variables().items()}
+        building = CONTROLLER_CONFIG.with_suffix(".json.building")
+        try:
+            building.write_text(json.dumps(values, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(building, CONTROLLER_CONFIG)
+        except OSError:
+            pass
 
     def canonical_option(self, value: str) -> str:
         return EN_ZH.get(value, value)
@@ -406,9 +575,12 @@ class RenderWindow:
         self.mode_box.configure(values=tuple(self.localized_option(value) for value in ("连续结构", "离散粒子")))
         self.workflow_box.configure(values=tuple(self.localized_option(value) for value in ("关键帧文件", "预设路径", "自由操作")))
         self.range_box.configure(values=(self.localized_option("Windows 兼容 · H.264"), "HDR10 · HEVC Main10"))
+        self.fullscreen_resolution_box.configure(
+            values=(self.localized_option("桌面原生"), "1280x720", "1920x1080", "2560x1440", "3840x2160"))
         self.mode_var.set(self.localized_option(self.mode_var.get()))
         self.record_mode_var.set(self.localized_option(self.record_mode_var.get()))
         self.dynamic_range_var.set(self.localized_option(self.dynamic_range_var.get()))
+        self.fullscreen_resolution_var.set(self.localized_option(self.fullscreen_resolution_var.get()))
         try:
             self.preview.itemconfigure("placeholder", text=self.translate_text("拖动时间轴或调整参数生成预览"))
         except tk.TclError:
@@ -451,8 +623,11 @@ class RenderWindow:
 
         self.csv_var = tk.StringVar(value=str(DEFAULT_CSV)); self.data_var = tk.StringVar(value=str(DATA)); self.output_var = tk.StringVar(value=str(DEFAULT_OUTPUT))
         app = tk.Frame(self.root, bg=bg); app.pack(fill="both", expand=True)
+        self.app_shell = app
         left = tk.Frame(app, bg=stage_bg, highlightbackground=line, highlightthickness=1); left.pack(side="left", fill="both", expand=True)
+        self.left_shell = left
         side_shell = tk.Frame(app, bg=panel_bg, width=455, highlightbackground=line, highlightthickness=1)
+        self.side_shell = side_shell
         side_shell.pack(side="right", fill="y"); side_shell.pack_propagate(False)
         side_canvas = tk.Canvas(side_shell, bg=panel_bg, bd=0, highlightthickness=0)
         side_scroll = ttk.Scrollbar(side_shell, orient="vertical", command=side_canvas.yview)
@@ -467,6 +642,7 @@ class RenderWindow:
         side_canvas.bind("<Leave>", lambda _event: side_canvas.unbind_all("<MouseWheel>"))
 
         viewport = tk.Frame(left, bg=stage_bg)
+        self.viewport = viewport
         viewport.pack(fill="both", expand=True)
         self.preview = tk.Canvas(viewport, bg=stage_bg, bd=0, highlightthickness=0)
         self.preview.pack(fill="both", expand=True)
@@ -477,6 +653,9 @@ class RenderWindow:
         self.preview.bind("<ButtonPress-3>", lambda event: self.begin_camera_drag(event, "pan"))
         self.preview.bind("<B3-Motion>", self.drag_camera_view)
         self.preview.bind("<ButtonRelease-3>", self.end_camera_drag)
+        self.preview.bind("<ButtonPress-2>", self.begin_blender_drag)
+        self.preview.bind("<B2-Motion>", self.drag_camera_view)
+        self.preview.bind("<ButtonRelease-2>", self.end_camera_drag)
         self.preview.bind("<MouseWheel>", self.zoom_camera)
         self.preview.bind("<Button-4>", lambda event: self.zoom_camera(event, 120))
         self.preview.bind("<Button-5>", lambda event: self.zoom_camera(event, -120))
@@ -487,16 +666,21 @@ class RenderWindow:
         hud = tk.Label(viewport, text="OPTIX  ·  CUDA FALLBACK  ·  PATH-AWARE LOD  ·  BOX 250 Mpc/h", fg="#7fa3c7", bg="#07101a",
                        font=("Consolas", 9), padx=10, pady=5, highlightbackground="#1a334a", highlightthickness=1)
         hud.place(x=12, y=12)
+        self.preview_badge = tk.Label(viewport, text="JS-LIKE · REALTIME", fg="#55d7ff", bg="#07101a",
+                                      font=("Consolas", 9, "bold"), padx=10, pady=5,
+                                      highlightbackground="#1a334a", highlightthickness=1)
+        self.preview_badge.place(relx=1.0, x=-14, y=52, anchor="ne")
         self.state = tk.Label(viewport, text="", fg=orange, bg="#07101a",
                               font=("FangSong", 11, "bold"), padx=13, pady=6,
                               highlightbackground="#1a334a", highlightthickness=1)
         self.interaction_hint = tk.Label(viewport,
-            text="左键旋转 · 滚轮缩放 · 右键平移 · W/A/S/D 移动 · Shift/Ctrl 升降 · 方向键转视角",
+            text="中键旋转 · Shift+中键平移 · Ctrl+中键推拉 · 滚轮缩放",
             fg="#4d617b", bg=stage_bg, font=("Microsoft YaHei UI", 9))
         self.interaction_hint.place(x=14, rely=1.0, y=-12, anchor="sw")
 
         timeline = tk.Frame(left, bg=panel_bg, highlightbackground="#24364c", highlightthickness=1); timeline.pack(fill="x")
-        self.preview_btn = ttk.Button(timeline, text="刷新帧", command=self.start_preview); self.preview_btn.pack(side="left", padx=(10, 6), pady=8)
+        self.timeline_panel = timeline
+        self.preview_btn = ttk.Button(timeline, text="渲染预览", command=self.start_preview); self.preview_btn.pack(side="left", padx=(10, 6), pady=8)
         self.path_play_btn = tk.Button(timeline, text="▶", command=self.toggle_timeline_playback, bg="#141b25", fg=text_fg, bd=0, padx=10)
         self.path_play_btn.pack(side="left")
         tk.Button(timeline, text="⏮", command=self.reset_timeline, bg="#141b25", fg=text_fg, bd=0, padx=10).pack(side="left")
@@ -505,6 +689,7 @@ class RenderWindow:
         self.timeline_slider.pack(side="left", fill="x", expand=True, padx=8)
         tk.Label(timeline, textvariable=self.frame_var, fg="#8fa8d8", bg=panel_bg, width=7, font=("Consolas", 10)).pack(side="left", padx=8)
         progress_panel = tk.Frame(left, bg="#08111c", highlightbackground="#2a4058", highlightthickness=1)
+        self.progress_panel = progress_panel
         progress_panel.pack(fill="x")
         progress_head = tk.Frame(progress_panel, bg="#08111c"); progress_head.pack(fill="x", padx=12, pady=(7, 3))
         tk.Label(progress_head, text="RENDER PROGRESS", fg="#ffb13b", bg="#08111c",
@@ -516,6 +701,7 @@ class RenderWindow:
         self.progress.pack(fill="x", padx=12, pady=(0, 8), ipady=3)
 
         bottom = tk.Frame(left, bg=panel_bg, highlightbackground=line, highlightthickness=1); bottom.pack(fill="x")
+        self.bottom_panel = bottom
         self.start_btn = ttk.Button(bottom, text="● 开始渲染", style="Accent.TButton", command=self.start_render); self.start_btn.pack(side="left", padx=10, pady=8)
         self.pause_btn = ttk.Button(bottom, text="暂停", command=self.toggle_pause, state="disabled"); self.pause_btn.pack(side="left", padx=4)
         self.stop_btn = ttk.Button(bottom, text="停止", command=self.stop, state="disabled"); self.stop_btn.pack(side="left", padx=4)
@@ -720,6 +906,75 @@ class RenderWindow:
         ttk.Checkbutton(export_row, text="自动保存进度帧", variable=self.export_frames_var,
                         command=self.toggle_frame_export).pack(side="left", padx=(8, 3))
         ttk.Button(export_row, text="选择目录…", command=self.choose_export_dir).pack(side="left")
+        controller_panel = section("手柄设置  /  CONTROLLER", False)
+        gamepad_row = tk.Frame(controller_panel, bg=card); gamepad_row.pack(fill="x", pady=(2, 4))
+        ttk.Checkbutton(gamepad_row, text="启用 Xbox 手柄", variable=self.gamepad_enabled_var).pack(side="left")
+        ttk.Checkbutton(gamepad_row, text="预览全屏", variable=self.fullscreen_preview_var,
+                        command=self.apply_preview_fullscreen).pack(side="left", padx=(10, 0))
+        self.gamepad_status = tk.Label(gamepad_row, text="XINPUT · 等待连接", fg=dim, bg=card,
+                                       font=("Consolas", 8))
+        self.gamepad_status.pack(side="right")
+        slider(controller_panel, "视角灵敏度", self.gamepad_look_sensitivity_var, .2, 3.0, .05,
+               self.schedule_controller_config_save)
+        slider(controller_panel, "移动灵敏度", self.gamepad_move_sensitivity_var, .2, 3.0, .05,
+               self.schedule_controller_config_save)
+        slider(controller_panel, "左摇杆死区", self.gamepad_left_deadzone_var, 0, .45, .01,
+               self.schedule_controller_config_save)
+        slider(controller_panel, "右摇杆死区", self.gamepad_right_deadzone_var, 0, .45, .01,
+               self.schedule_controller_config_save)
+        slider(controller_panel, "扳机死区", self.gamepad_trigger_deadzone_var, 0, .40, .01,
+               self.schedule_controller_config_save)
+        slider(controller_panel, "响应曲线", self.gamepad_response_curve_var, .60, 3.0, .05,
+               self.schedule_controller_config_save)
+        slider(controller_panel, "视角加速度", self.gamepad_look_acceleration_var, 0, 2.0, .05,
+               self.schedule_controller_config_save)
+        slider(controller_panel, "移动加速度", self.gamepad_move_acceleration_var, 0, 2.0, .05,
+               self.schedule_controller_config_save)
+        option_flags = tk.Frame(controller_panel, bg=card); option_flags.pack(fill="x", pady=(5, 2))
+        for label, variable in (("反转视角 X", self.gamepad_invert_x_var),
+                                ("反转视角 Y", self.gamepad_invert_y_var),
+                                ("交换摇杆", self.gamepad_swap_sticks_var)):
+            ttk.Checkbutton(option_flags, text=label, variable=variable).pack(side="left", padx=(0, 8))
+        vibration_row = tk.Frame(controller_panel, bg=card); vibration_row.pack(fill="x", pady=(1, 2))
+        ttk.Checkbutton(vibration_row, text="启用震动", variable=self.gamepad_vibration_var).pack(side="left")
+        tk.Label(vibration_row, text="震动强度", width=11, anchor="w", fg="#8192b0", bg=card).pack(side="left", padx=(10, 0))
+        OrangeSlider(vibration_row, self.gamepad_vibration_strength_var, 0, 1, .05,
+                     self.schedule_controller_config_save, 105).pack(side="left", fill="x", expand=True)
+
+        display_row = tk.Frame(controller_panel, bg=card); display_row.pack(fill="x", pady=(5, 2))
+        tk.Label(display_row, text="全屏分辨率", width=11, anchor="w", fg="#8192b0", bg=card).pack(side="left")
+        resolution_box = ttk.Combobox(
+            display_row, textvariable=self.fullscreen_resolution_var,
+            values=("桌面原生", "1280x720", "1920x1080", "2560x1440", "3840x2160"),
+            state="readonly", width=13,
+        )
+        self.fullscreen_resolution_box = resolution_box
+        resolution_box.pack(side="left")
+        resolution_box.bind("<<ComboboxSelected>>", lambda _event: self.request_realtime_preview(immediate=True))
+        tk.Label(display_row, text="预览刷新率", fg="#8192b0", bg=card).pack(side="left", padx=(8, 3))
+        refresh_box = ttk.Combobox(display_row, textvariable=self.preview_refresh_rate_var,
+                                   values=(30, 60, 75, 90, 120, 144, 165, 240),
+                                   state="readonly", width=5)
+        refresh_box.pack(side="left")
+        tk.Label(display_row, text="Hz", fg=dim, bg=card).pack(side="left", padx=(3, 0))
+
+        tk.Label(controller_panel, text="按键绑定", fg=orange, bg=card, anchor="w",
+                 font=("Microsoft YaHei UI", 9, "bold")).pack(fill="x", pady=(8, 3))
+        binding_rows = (
+            ("截图 / 确认", "snapshot"), ("路径录制", "record"),
+            ("保存位置", "save"), ("返回位置 / 返回", "recall"),
+            ("HUD 菜单", "hud"), ("全屏切换", "fullscreen"),
+            ("左翻滚", "roll_left"), ("右翻滚", "roll_right"),
+        )
+        for index in range(0, len(binding_rows), 2):
+            binding_row = tk.Frame(controller_panel, bg=card); binding_row.pack(fill="x", pady=1)
+            for label, action in binding_rows[index:index + 2]:
+                tk.Label(binding_row, text=label, width=13, anchor="w", fg="#8192b0", bg=card).pack(side="left")
+                ttk.Combobox(binding_row, textvariable=self.binding_vars[action], values=BUTTON_CHOICES,
+                             state="readonly", width=9).pack(side="left", padx=(0, 8))
+        tk.Label(controller_panel,
+                 text="摇杆推得越远，旋转和移动越快；设置会自动保存。",
+                 fg="#58718e", bg=card, anchor="w", font=("Microsoft YaHei UI", 8)).pack(fill="x", pady=(5, 0))
         self.log = tk.Text(side, height=5, bg="#080c12", fg="#7787a3", relief="flat", font=("Consolas", 8))
         self.log.pack(fill="both", expand=True, padx=10, pady=10); self.log.configure(state="disabled")
         self.apply_language(persist=False)
@@ -880,10 +1135,312 @@ class RenderWindow:
         if hasattr(self, "halo_coord_label"):
             self.halo_coord_label.configure(text=f"halo = ({self.halo_x_var.get():.2f}, {self.halo_y_var.get():.2f}, {self.halo_z_var.get():.2f}) Mpc/h")
 
+    @staticmethod
+    def _synthetic_web_sample() -> tuple[np.ndarray, np.ndarray]:
+        """Small deterministic cosmic-web fallback used while disk data is loading."""
+        rng = np.random.default_rng(250)
+        nodes = rng.uniform(0.0, 250.0, (72, 3)).astype(np.float32)
+        points: list[np.ndarray] = []
+        weights: list[np.ndarray] = []
+        edges: set[tuple[int, int]] = set()
+        for index, node in enumerate(nodes):
+            delta = nodes - node
+            delta -= np.round(delta / 250.0) * 250.0
+            nearest = np.argsort(np.sum(delta * delta, axis=1))[1:4]
+            for other in nearest:
+                edge = tuple(sorted((index, int(other))))
+                if edge in edges:
+                    continue
+                edges.add(edge)
+                direction = delta[other]
+                t = np.linspace(0.0, 1.0, 320, dtype=np.float32)[:, None]
+                filament = np.mod(node + direction * t + rng.normal(0.0, .38, (len(t), 3)), 250.0)
+                points.append(filament.astype(np.float32))
+                weights.append((.28 + .48 * (1.0 - np.abs(t[:, 0] * 2.0 - 1.0))).astype(np.float32))
+        for node in nodes:
+            cloud = np.mod(node + rng.normal(0.0, 1.7, (220, 3)), 250.0)
+            points.append(cloud.astype(np.float32))
+            weights.append(rng.uniform(.72, 1.0, len(cloud)).astype(np.float32))
+        return np.concatenate(points), np.concatenate(weights)
+
+    def _preview_particle_source(self) -> Path | None:
+        try:
+            source = Path(self.data_var.get()).expanduser()
+        except (AttributeError, TypeError):
+            return None
+        if source.name.endswith("_full_density.bin"):
+            companion = source.with_name(source.name.replace("_full_density.bin", "_density.bin"))
+            if companion.is_file():
+                return companion
+        return source if source.is_file() else None
+
+    def ensure_realtime_data(self) -> None:
+        source = self._preview_particle_source()
+        if self.realtime_points is None:
+            self.realtime_points, self.realtime_density = self._synthetic_web_sample()
+        if source is None or source == self.realtime_source or self.realtime_loading:
+            return
+        self.realtime_loading = True
+
+        def load() -> None:
+            try:
+                with source.open("rb") as handle:
+                    count = int.from_bytes(handle.read(4), "little", signed=True)
+                if count <= 0 or source.stat().st_size < 4 + count * 16:
+                    raise ValueError("invalid particle preview source")
+                records = np.memmap(source, dtype="<f4", mode="r", offset=4, shape=(count, 4))
+                block_size = min(4096, count)
+                block_count = min(112, max(1, count // block_size))
+                starts = np.linspace(0, max(0, count - block_size), block_count, dtype=np.int64)
+                sample = np.concatenate([np.asarray(records[start:start + block_size]) for start in starts])
+                valid = np.isfinite(sample).all(axis=1)
+                sample = sample[valid]
+                rho = np.maximum(sample[:, 3].astype(np.float64), 1e-20)
+                logged = np.log1p(rho / max(float(np.median(rho)), 1e-20))
+                low, high = np.percentile(logged, (3.0, 99.7))
+                density = np.clip((logged - low) / max(1e-9, high - low), 0.0, 1.0).astype(np.float32)
+                self.realtime_points = np.ascontiguousarray(np.mod(sample[:, :3], 250.0), dtype=np.float32)
+                self.realtime_density = density
+                self.realtime_source = source
+            except (OSError, ValueError, MemoryError):
+                pass
+            finally:
+                self.realtime_loading = False
+                self.realtime_pending = True
+
+        threading.Thread(target=load, name="RIOptiX-realtime-data", daemon=True).start()
+
+    @staticmethod
+    def _hex_rgb_unit(value: str) -> tuple[float, float, float]:
+        value = value.lstrip("#")
+        try:
+            return tuple(int(value[index:index + 2], 16) / 255.0 for index in (0, 2, 4))
+        except (ValueError, IndexError):
+            return (0.15, 0.55, 0.85)
+
+    @staticmethod
+    def _render_realtime_frame(width: int, height: int, camera: tuple[float, float, float],
+                               target: tuple[float, float, float], settings: dict[str, object],
+                               points: np.ndarray, density: np.ndarray) -> Image.Image:
+        # Interaction is intentionally capped below the viewport resolution;
+        # the native preview button remains the pixel-accurate quality check.
+        width_cap = max(480.0, min(1080.0, float(settings.get("preview_width_cap", 640.0))))
+        scale = min(1.0, width_cap / max(1, width))
+        render_width = max(320, int(width * scale))
+        render_height = max(180, int(height * scale))
+        aspect = render_width / max(1.0, render_height)
+        cam = np.asarray(camera, dtype=np.float32)
+        forward = np.asarray(target, dtype=np.float32) - cam
+        distance = float(np.linalg.norm(forward))
+        forward /= max(distance, 1e-6)
+        world_up = np.asarray((0.0, 1.0, 0.0), dtype=np.float32)
+        right = np.cross(forward, world_up)
+        if float(np.linalg.norm(right)) < 1e-5:
+            right = np.asarray((1.0, 0.0, 0.0), dtype=np.float32)
+        right /= max(float(np.linalg.norm(right)), 1e-6)
+        up = np.cross(right, forward)
+        roll = math.radians(float(settings["roll"]))
+        rolled_right = right * math.cos(roll) + up * math.sin(roll)
+        rolled_up = up * math.cos(roll) - right * math.sin(roll)
+
+        sample_fraction = max(.05, min(1.0, float(settings["sample"])))
+        stride = max(1, int(round(1.0 / sample_fraction)))
+        points = points[::stride]
+        density = density[::stride]
+        relative = points - cam
+        relative -= np.round(relative / 250.0) * 250.0
+        view_z = relative @ forward
+        density_cutoff = max(0.0, min(.9, (float(settings["delta"]) + .2) * .16))
+        visible = ((view_z > .05) & (view_z < float(settings["viewrange"])) &
+                   (density >= density_cutoff))
+        if not np.any(visible):
+            return Image.new("RGB", (width, height), "#01050b")
+        relative = relative[visible]
+        z = view_z[visible]
+        values = density[visible]
+        tan_half = math.tan(math.radians(float(settings["fov"])) * .5)
+        screen_x = (relative @ rolled_right) / np.maximum(z * tan_half, 1e-5)
+        screen_y = (relative @ rolled_up) / np.maximum(z * tan_half / aspect, 1e-5)
+        inside = (np.abs(screen_x) <= 1.03) & (np.abs(screen_y) <= 1.03)
+        if not np.any(inside):
+            return Image.new("RGB", (width, height), "#01050b")
+        screen_x, screen_y, z, values = screen_x[inside], screen_y[inside], z[inside], values[inside]
+        px = np.clip(((screen_x * .5 + .5) * (render_width - 1)).astype(np.int32), 0, render_width - 1)
+        py = np.clip(((.5 - screen_y * .5) * (render_height - 1)).astype(np.int32), 0, render_height - 1)
+        flat = py * render_width + px
+
+        color_stops = settings["colors"]
+        positions = np.asarray([item[0] for item in color_stops], dtype=np.float32)
+        colors = np.asarray([item[1] for item in color_stops], dtype=np.float32)
+        mapped = np.column_stack([np.interp(values, positions, colors[:, channel]) for channel in range(3)])
+        alpha_x = np.asarray((0.0, float(settings["alpha_x1"]), float(settings["alpha_x2"]), 1.0))
+        alpha_y = np.asarray((float(settings["alpha_y0"]), float(settings["alpha_y1"]),
+                              float(settings["alpha_y2"]), float(settings["alpha_y3"])))
+        alpha = np.interp(values, alpha_x, alpha_y)
+        depth_fade = np.clip(1.25 - z / max(float(settings["viewrange"]), 1.0), .18, 1.0)
+        floor = max(0.0, min(1.0, float(settings["floor"])))
+        weight = np.maximum(alpha, floor * .055) * depth_fade * (0.12 + float(settings["opacity"]) * 2.8)
+        weight *= .42 + .75 * np.sqrt(np.clip(values, 0.0, 1.0))
+
+        pixel_count = render_width * render_height
+        accum = np.empty((render_height, render_width, 3), dtype=np.float32)
+        for channel in range(3):
+            accum[..., channel] = np.bincount(flat, weights=mapped[:, channel] * weight,
+                                               minlength=pixel_count).reshape(render_height, render_width)
+        positive = accum[accum > 0]
+        normalizer = float(np.percentile(positive, 99.5)) if positive.size else 1.0
+        exposure = max(.18, float(settings["iso"]) / 78.0)
+        compression = max(.35, float(settings["compression"]))
+        rgb = 1.0 - np.exp(-accum * exposure / max(normalizer * compression, 1e-5))
+        rgb *= max(.55, min(1.45, (800.0 / max(1.0, float(settings["dark"]))) ** .22))
+        rgb = np.clip(rgb, 0.0, 1.0)
+        base = Image.fromarray((rgb * 255.0).astype(np.uint8), "RGB")
+        point_size = max(.2, float(settings["pointsize"]))
+        if point_size >= 1.35:
+            kernel = min(7, max(3, int(point_size * 1.8) | 1))
+            base = base.filter(ImageFilter.MaxFilter(kernel))
+        if bool(settings["continuous"]):
+            base = base.filter(ImageFilter.GaussianBlur(.45 + float(settings["structsize"]) * .12))
+        luminance = np.asarray(base, dtype=np.float32).mean(axis=2) / 255.0
+        threshold = float(settings["bloom_threshold"])
+        bloom_array = np.asarray(base, dtype=np.float32) * np.clip(
+            (luminance - threshold) / max(.02, 1.0 - threshold), 0.0, 1.0)[..., None]
+        bloom = Image.fromarray(np.clip(bloom_array, 0, 255).astype(np.uint8), "RGB")
+        far_boost = float(settings["far_glow"]) * min(1.0, max(0.0, (distance - 60.0) / 260.0))
+        radius = ((1.0 + 8.0 * float(settings["bloom_radius"]) + min(5.0, distance / 100.0)) /
+                  max(.45, float(settings["glow_sharpness"]) / 5.0))
+        bloom = bloom.filter(ImageFilter.GaussianBlur(radius))
+        bloom = ImageEnhance.Brightness(bloom).enhance(.8 + 2.6 * (float(settings["bloom_strength"]) + far_boost))
+        base = ImageChops.screen(base, bloom)
+        if float(settings["sharpen"]) > .02:
+            sharpened = base.filter(ImageFilter.UnsharpMask(radius=max(1, int(float(settings["sharpen_radius"]))),
+                                                            percent=110, threshold=3))
+            base = Image.blend(base, sharpened, min(1.0, float(settings["sharpen"])))
+        overlay = ImageDraw.Draw(base, "RGBA")
+        if bool(settings["box_wire"]):
+            corners = np.asarray([(x, y, z) for x in (0.0, 250.0) for y in (0.0, 250.0)
+                                  for z in (0.0, 250.0)], dtype=np.float32)
+            projected: list[tuple[float, float] | None] = []
+            for corner in corners:
+                rel = corner - cam
+                cz = float(rel @ forward)
+                if cz <= .05:
+                    projected.append(None); continue
+                nx = float(rel @ rolled_right) / max(cz * tan_half, 1e-5)
+                ny = float(rel @ rolled_up) / max(cz * tan_half / aspect, 1e-5)
+                projected.append(((nx * .5 + .5) * render_width, (.5 - ny * .5) * render_height))
+            for first in range(8):
+                for bit in (1, 2, 4):
+                    second = first ^ bit
+                    if first < second and projected[first] and projected[second]:
+                        overlay.line((*projected[first], *projected[second]), fill=(70, 125, 175, 90), width=1)
+        if bool(settings["halo_marker"]):
+            halo = np.asarray(settings["halo"], dtype=np.float32) - cam
+            halo -= np.round(halo / 250.0) * 250.0
+            halo_z = float(halo @ forward)
+            if halo_z > .05:
+                hx = float(halo @ rolled_right) / max(halo_z * tan_half, 1e-5)
+                hy = float(halo @ rolled_up) / max(halo_z * tan_half / aspect, 1e-5)
+                if abs(hx) <= 1 and abs(hy) <= 1:
+                    cx, cy = (hx * .5 + .5) * render_width, (.5 - hy * .5) * render_height
+                    overlay.ellipse((cx - 11, cy - 11, cx + 11, cy + 11), outline=(85, 215, 255, 220), width=2)
+                    overlay.line((cx - 17, cy, cx + 17, cy), fill=(85, 215, 255, 150), width=1)
+                    overlay.line((cx, cy - 17, cx, cy + 17), fill=(85, 215, 255, 150), width=1)
+        return base.resize((max(1, width), max(1, height)), Image.Resampling.BILINEAR)
+
+    def realtime_settings(self) -> dict[str, object]:
+        colors = [(float(position), self._hex_rgb_unit(color)) for position, color in sorted(self.colormap)]
+        return {
+            "fov": self.cam_fov_var.get(), "roll": self.cam_roll_var.get(),
+            "viewrange": self.view_var.get(), "iso": self.iso_var.get(),
+            "opacity": self.opacity_var.get(), "structsize": self.struct_var.get(),
+            "pointsize": self.point_var.get(), "sample": self.sample_var.get(),
+            "floor": self.floor_var.get(), "delta": self.delta_var.get(),
+            "dark": self.dark_var.get(), "box_wire": self.box_wireframe_var.get(),
+            "glow_sharpness": self.glow_sharpness_var.get(), "far_glow": self.far_glow_var.get(),
+            "compression": self.highlight_compression_var.get(),
+            "bloom_strength": self.bloom_strength_var.get(), "bloom_radius": self.bloom_radius_var.get(),
+            "bloom_threshold": self.bloom_threshold_var.get(), "sharpen": self.sharpen_var.get(),
+            "sharpen_radius": self.sharpen_radius_var.get(),
+            "alpha_x1": self.alpha_x1_var.get(), "alpha_x2": self.alpha_x2_var.get(),
+            "alpha_y0": self.alpha_y0_var.get(), "alpha_y1": self.alpha_y1_var.get(),
+            "alpha_y2": self.alpha_y2_var.get(), "alpha_y3": self.alpha_y3_var.get(),
+            "continuous": self.canonical_option(self.mode_var.get()) == "连续结构", "colors": colors,
+            "halo_marker": self.halo_marker_var.get(),
+            "halo": (self.halo_x_var.get(), self.halo_y_var.get(), self.halo_z_var.get()),
+            "preview_width_cap": self.realtime_preview_width_cap(),
+        }
+
+    def cancel_native_preview(self) -> None:
+        if self.mode != "preview":
+            return
+        process = self.process
+        if process and process.poll() is None:
+            subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], capture_output=True,
+                           creationflags=subprocess.CREATE_NO_WINDOW)
+        self.generation += 1
+        self.process, self.mode = None, "idle"
+        self.stop_btn.configure(state="disabled")
+        self.preview_btn.configure(state="normal")
+        self.state.place_forget()
+
+    def request_realtime_preview(self, immediate: bool = False) -> None:
+        if self.closing or self.mode == "render" or not hasattr(self, "preview"):
+            return
+        self.cancel_native_preview()
+        self.ensure_realtime_data()
+        self.preview_kind = "realtime"
+        self.preview_badge.configure(text="JS-LIKE · REALTIME", fg="#55d7ff")
+        if self.realtime_timer:
+            self.root.after_cancel(self.realtime_timer)
+        self.realtime_timer = self.root.after(0 if immediate else 18, self._launch_realtime_worker)
+
+    def _launch_realtime_worker(self) -> None:
+        self.realtime_timer = None
+        if self.realtime_worker_active:
+            self.realtime_pending = True
+            return
+        points, density = self.realtime_points, self.realtime_density
+        if points is None or density is None:
+            return
+        self.realtime_generation += 1
+        token = self.realtime_generation
+        width, height = max(320, self.preview.winfo_width()), max(180, self.preview.winfo_height())
+        camera, target = self.camera_values()
+        settings = self.realtime_settings()
+        self.realtime_worker_active = True
+
+        def render() -> None:
+            try:
+                image = self._render_realtime_frame(width, height, camera, target, settings, points, density)
+                while self.realtime_results.full():
+                    try:
+                        self.realtime_results.get_nowait()
+                    except queue.Empty:
+                        break
+                self.realtime_results.put((token, image))
+            finally:
+                self.realtime_worker_active = False
+
+        threading.Thread(target=render, name="RIOptiX-realtime-frame", daemon=True).start()
+
     def begin_camera_drag(self, event, mode: str) -> None:
-        if self.mode != "idle": return
+        if self.mode == "render": return
+        if self.mode == "preview": self.cancel_native_preview()
         self.drag_mode, self.drag_origin = mode, (event.x, event.y)
         self.drag_camera, self.drag_target = self.camera_values()
+        self.preview.focus_set()
+        self.request_realtime_preview(immediate=True)
+
+    def begin_blender_drag(self, event) -> None:
+        # Tk modifier bits: Shift=0x0001, Control=0x0004.
+        mode = "pan" if event.state & 0x0001 else "dolly" if event.state & 0x0004 else "orbit"
+        self.begin_camera_drag(event, mode)
+
+    def interactive_camera_changed(self) -> None:
+        self.camera_override = True
+        self.record_camera_sample()
+        self.request_realtime_preview()
 
     def drag_camera_view(self, event) -> None:
         if not self.drag_mode: return
@@ -896,25 +1453,33 @@ class RenderWindow:
             moved = (target[0] + radius*math.sin(phi)*math.sin(theta), target[1] + radius*math.cos(phi),
                      target[2] + radius*math.sin(phi)*math.cos(theta))
             self.set_camera_values(moved, target, False)
-        else:
+        elif self.drag_mode == "pan":
             forward = self._norm(tuple(target[i] - camera[i] for i in range(3)))
             right = self._norm(self._cross(forward, (0.0, 1.0, 0.0)))
             up = self._norm(self._cross(right, forward)); scale = radius * .0015
             shift = tuple((-dx*right[i] + dy*up[i]) * scale for i in range(3))
             self.set_camera_values(tuple(camera[i]+shift[i] for i in range(3)), tuple(target[i]+shift[i] for i in range(3)), False)
+        else:
+            factor = math.exp(dy * .008)
+            moved = tuple(target[i] + offset[i] * factor for i in range(3))
+            self.set_camera_values(moved, target, False)
+        self.interactive_camera_changed()
 
     def end_camera_drag(self, _event=None) -> None:
-        if self.drag_mode: self.drag_mode = None; self.schedule_preview()
+        if self.drag_mode: self.drag_mode = None; self.request_realtime_preview(immediate=True)
 
     def zoom_camera(self, event, forced_delta: int | None = None) -> None:
-        if self.mode != "idle": return
+        if self.mode == "render": return
+        if self.mode == "preview": self.cancel_native_preview()
         delta = forced_delta if forced_delta is not None else getattr(event, "delta", 0)
         camera, target = self.camera_values(); factor = .84 if delta > 0 else 1.19
         moved = tuple(target[i] + (camera[i] - target[i]) * factor for i in range(3))
-        self.set_camera_values(moved, target)
+        self.set_camera_values(moved, target, False)
+        self.interactive_camera_changed()
 
     def camera_keypress(self, event) -> None:
-        if self.mode != "idle": return
+        if self.mode == "render": return
+        if self.mode == "preview": self.cancel_native_preview()
         key = event.keysym.lower(); camera, target = self.camera_values()
         forward = self._norm(tuple(target[i]-camera[i] for i in range(3)))
         flat = self._norm((forward[0], 0.0, forward[2])); right = self._norm(self._cross(flat, (0.0, 1.0, 0.0)))
@@ -935,7 +1500,473 @@ class RenderWindow:
             self.drag_camera_view(point); self.end_camera_drag(); return
         elif key == "space": self.toggle_timeline_playback(); return
         else: return
-        self.set_camera_values(tuple(camera[i]+shift[i] for i in range(3)), tuple(target[i]+shift[i] for i in range(3)))
+        self.set_camera_values(tuple(camera[i]+shift[i] for i in range(3)), tuple(target[i]+shift[i] for i in range(3)), False)
+        self.interactive_camera_changed()
+
+    def initialize_gamepad(self) -> None:
+        for library in ("xinput1_4.dll", "xinput1_3.dll", "xinput9_1_0.dll"):
+            try:
+                self.gamepad_dll = ctypes.WinDLL(library)
+                self.gamepad_dll.XInputGetState.argtypes = (ctypes.c_ulong, ctypes.POINTER(XInputState))
+                self.gamepad_dll.XInputGetState.restype = ctypes.c_ulong
+                if hasattr(self.gamepad_dll, "XInputSetState"):
+                    self.gamepad_dll.XInputSetState.argtypes = (ctypes.c_ulong, ctypes.POINTER(XInputVibration))
+                    self.gamepad_dll.XInputSetState.restype = ctypes.c_ulong
+                return
+            except (OSError, AttributeError):
+                self.gamepad_dll = None
+
+    @staticmethod
+    def gamepad_axis(value: int, deadzone: int = 7000) -> float:
+        magnitude = abs(int(value))
+        if magnitude <= deadzone:
+            return 0.0
+        return math.copysign(min(1.0, (magnitude - deadzone) / (32767 - deadzone)), value)
+
+    @staticmethod
+    def gamepad_stick(raw_x: int, raw_y: int, deadzone: float = .21,
+                      response_curve: float = 1.45) -> tuple[float, float]:
+        """Radial deadzone keeps direction exact and maps push magnitude to speed."""
+        x = max(-1.0, min(1.0, int(raw_x) / 32767.0))
+        y = max(-1.0, min(1.0, int(raw_y) / 32767.0))
+        raw_magnitude = math.hypot(x, y)
+        magnitude = min(1.0, raw_magnitude)
+        dead = max(0.0, min(.8, float(deadzone)))
+        if magnitude <= dead:
+            return 0.0, 0.0
+        response = ((magnitude - dead) / (1.0 - dead)) ** max(.5, min(3.0, float(response_curve)))
+        direction_magnitude = max(raw_magnitude, 1e-9)
+        return x / direction_magnitude * response, y / direction_magnitude * response
+
+    def binding_code(self, action: str) -> int:
+        defaults = {"snapshot": "A", "record": "Y", "save": "X", "recall": "B",
+                    "hud": "菜单", "fullscreen": "视图", "roll_left": "LB", "roll_right": "RB"}
+        name = self.binding_vars[action].get()
+        return BUTTON_CODES.get(name, BUTTON_CODES[defaults[action]])
+
+    @staticmethod
+    def trigger_value(raw_value: int, deadzone: float) -> float:
+        value = max(0.0, min(1.0, int(raw_value) / 255.0))
+        dead = max(0.0, min(.8, float(deadzone)))
+        return 0.0 if value <= dead else (value - dead) / (1.0 - dead)
+
+    def set_gamepad_vibration(self, strength: float) -> None:
+        if self.gamepad_dll is None or not hasattr(self.gamepad_dll, "XInputSetState"):
+            return
+        motor = max(0, min(65535, int(65535 * strength)))
+        vibration = XInputVibration(motor, motor)
+        try:
+            self.gamepad_dll.XInputSetState(0, ctypes.byref(vibration))
+        except (OSError, AttributeError):
+            pass
+
+    def pulse_gamepad(self, duration_ms: int = 75) -> None:
+        if not self.gamepad_vibration_var.get() or not self.gamepad_connected:
+            return
+        if self.gamepad_vibration_timer:
+            self.root.after_cancel(self.gamepad_vibration_timer)
+        self.set_gamepad_vibration(max(0.0, min(1.0, self.gamepad_vibration_strength_var.get())))
+        self.gamepad_vibration_timer = self.root.after(duration_ms, self.stop_gamepad_vibration)
+
+    def stop_gamepad_vibration(self) -> None:
+        self.gamepad_vibration_timer = None
+        self.set_gamepad_vibration(0.0)
+
+    def poll_gamepad(self) -> None:
+        if self.closing:
+            return
+        delay = 16
+        if not self.gamepad_enabled_var.get() or self.gamepad_dll is None:
+            if hasattr(self, "gamepad_status"):
+                self.gamepad_status.configure(text="XINPUT · 已关闭" if self.gamepad_dll else "XINPUT · 不可用")
+            self.root.after(250, self.poll_gamepad)
+            return
+        state = XInputState()
+        connected = self.gamepad_dll.XInputGetState(0, ctypes.byref(state)) == 0
+        if connected != self.gamepad_connected:
+            self.gamepad_connected = connected
+            self.gamepad_status.configure(text="XINPUT · 已连接" if connected else "XINPUT · 等待连接",
+                                          fg="#55d7ff" if connected else "#7187a4")
+        if not connected:
+            self.gamepad_buttons = 0
+            self.root.after(250, self.poll_gamepad)
+            return
+        now = time.monotonic()
+        dt = min(.05, max(.001, now - self.gamepad_last_poll))
+        self.gamepad_last_poll = now
+        pad = state.Gamepad
+        buttons = int(pad.wButtons)
+        if pad.bLeftTrigger >= 140: buttons |= XINPUT_LT_VIRTUAL
+        if pad.bRightTrigger >= 140: buttons |= XINPUT_RT_VIRTUAL
+        pressed = buttons & ~self.gamepad_buttons
+        released = self.gamepad_buttons & ~buttons
+        self.handle_gamepad_buttons(pressed, released, buttons, now)
+        if not self.gamepad_hud_open and not self.position_menu_open and self.mode != "render":
+            self.apply_gamepad_camera(pad, dt)
+        if self.path_recording:
+            self.record_camera_sample()
+        self.gamepad_buttons = buttons
+        self.root.after(delay, self.poll_gamepad)
+
+    def handle_gamepad_buttons(self, pressed: int, released: int, buttons: int, now: float) -> None:
+        snapshot = self.binding_code("snapshot")
+        record = self.binding_code("record")
+        save = self.binding_code("save")
+        recall = self.binding_code("recall")
+        if pressed & self.binding_code("fullscreen"):
+            self.fullscreen_preview_var.set(not self.fullscreen_preview_var.get())
+            self.apply_preview_fullscreen()
+            self.pulse_gamepad()
+        if pressed & self.binding_code("hud"):
+            self.position_menu_open = False
+            self.gamepad_hud_open = not self.gamepad_hud_open
+            self.gamepad_hud_editing = False
+            self.pulse_gamepad()
+            self.draw_gamepad_overlay()
+            return
+        if self.position_menu_open:
+            if pressed & XINPUT_DPAD_UP:
+                self.position_menu_index = max(0, self.position_menu_index - 1)
+            if pressed & XINPUT_DPAD_DOWN:
+                self.position_menu_index = min(max(0, len(self.saved_positions) - 1), self.position_menu_index + 1)
+            if pressed & snapshot and self.saved_positions:
+                self.restore_saved_position(self.position_menu_index)
+                self.position_menu_open = False
+                self.pulse_gamepad()
+            if pressed & recall:
+                self.position_menu_open = False
+            self.draw_gamepad_overlay()
+            return
+        if self.gamepad_hud_open:
+            self.handle_hud_buttons(pressed)
+            return
+        if pressed & snapshot:
+            self.export_gamepad_snapshot()
+            self.pulse_gamepad()
+        if pressed & save:
+            self.save_current_position()
+            self.pulse_gamepad()
+        if pressed & record:
+            self.toggle_path_recording()
+            self.pulse_gamepad()
+        if pressed & recall:
+            self.gamepad_b_pressed_at = now
+            self.gamepad_b_menu_opened = False
+        if buttons & recall and self.gamepad_b_pressed_at and not self.gamepad_b_menu_opened:
+            if now - self.gamepad_b_pressed_at >= .65:
+                self.gamepad_b_menu_opened = True
+                self.position_menu_open = True
+                self.position_menu_index = max(0, len(self.saved_positions) - 1)
+                self.draw_gamepad_overlay()
+        if released & recall:
+            if not self.gamepad_b_menu_opened:
+                self.restore_previous_position()
+            self.gamepad_b_pressed_at = 0.0
+
+    def hud_items(self) -> list[tuple[str, tk.Variable, object]]:
+        return [
+            ("渲染后端", self.backend_var, ("optix", "cuda")),
+            ("渲染模式", self.mode_var, (self.localized_option("连续结构"), self.localized_option("离散粒子"))),
+            ("曝光 ISO", self.iso_var, (20.0, 120.0, 5.0)),
+            ("不透明度", self.opacity_var, (.01, 1.0, .02)),
+            ("辉光强度", self.bloom_strength_var, (0.0, 2.0, .05)),
+            ("辉光半径", self.bloom_radius_var, (0.0, 2.0, .05)),
+            ("结构点大小", self.struct_var, (.2, 6.0, .1)),
+            ("采样率", self.sample_var, (.01, 1.0, .01)),
+            ("FOV", self.cam_fov_var, (20.0, 110.0, 1.0)),
+            ("视角灵敏度", self.gamepad_look_sensitivity_var, (.2, 3.0, .05)),
+            ("移动灵敏度", self.gamepad_move_sensitivity_var, (.2, 3.0, .05)),
+            ("左摇杆死区", self.gamepad_left_deadzone_var, (0.0, .45, .01)),
+            ("右摇杆死区", self.gamepad_right_deadzone_var, (0.0, .45, .01)),
+            ("扳机死区", self.gamepad_trigger_deadzone_var, (0.0, .40, .01)),
+            ("响应曲线", self.gamepad_response_curve_var, (.60, 3.0, .05)),
+            ("视角加速度", self.gamepad_look_acceleration_var, (0.0, 2.0, .05)),
+            ("移动加速度", self.gamepad_move_acceleration_var, (0.0, 2.0, .05)),
+            ("全屏分辨率", self.fullscreen_resolution_var,
+             (self.localized_option("桌面原生"), "1280x720", "1920x1080", "2560x1440", "3840x2160")),
+            ("预览刷新率", self.preview_refresh_rate_var, (30, 60, 75, 90, 120, 144, 165, 240)),
+            ("启用震动", self.gamepad_vibration_var, (False, True)),
+            ("震动强度", self.gamepad_vibration_strength_var, (0.0, 1.0, .05)),
+            ("全屏预览", self.fullscreen_preview_var, (False, True)),
+        ]
+
+    def handle_hud_buttons(self, pressed: int) -> None:
+        items = self.hud_items()
+        label, variable, specification = items[self.gamepad_hud_index]
+        is_numeric = len(specification) == 3 and all(isinstance(item, (int, float)) for item in specification)
+        if self.gamepad_hud_editing and not is_numeric:
+            options = list(specification)
+            current = variable.get()
+            index = options.index(current) if current in options else 0
+            if pressed & XINPUT_DPAD_UP: index = (index - 1) % len(options)
+            if pressed & XINPUT_DPAD_DOWN: index = (index + 1) % len(options)
+            variable.set(options[index])
+            if pressed & self.binding_code("snapshot"): self.gamepad_hud_editing = False
+            if pressed & self.binding_code("recall"): self.gamepad_hud_editing = False
+        else:
+            if pressed & XINPUT_DPAD_UP:
+                self.gamepad_hud_index = (self.gamepad_hud_index - 1) % len(items)
+            if pressed & XINPUT_DPAD_DOWN:
+                self.gamepad_hud_index = (self.gamepad_hud_index + 1) % len(items)
+            if is_numeric and pressed & (XINPUT_DPAD_LEFT | XINPUT_DPAD_RIGHT):
+                low, high, step = specification
+                direction = -1 if pressed & XINPUT_DPAD_LEFT else 1
+                variable.set(max(low, min(high, float(variable.get()) + direction * step)))
+                self.request_realtime_preview()
+            elif not is_numeric and pressed & self.binding_code("snapshot"):
+                self.gamepad_hud_editing = True
+            if pressed & self.binding_code("recall"):
+                self.gamepad_hud_open = False
+                self.gamepad_hud_editing = False
+        if label == "全屏预览":
+            self.apply_preview_fullscreen()
+        self.draw_gamepad_overlay()
+
+    def apply_gamepad_camera(self, pad: XInputGamepad, dt: float) -> None:
+        curve = self.gamepad_response_curve_var.get()
+        lx, ly = self.gamepad_stick(pad.sThumbLX, pad.sThumbLY,
+                                    self.gamepad_left_deadzone_var.get(), curve)
+        rx, ry = self.gamepad_stick(pad.sThumbRX, pad.sThumbRY,
+                                    self.gamepad_right_deadzone_var.get(), curve)
+        if self.gamepad_swap_sticks_var.get():
+            lx, ly, rx, ry = rx, ry, lx, ly
+        if self.gamepad_invert_x_var.get(): lx = -lx
+        if self.gamepad_invert_y_var.get(): ly = -ly
+        trigger_deadzone = self.gamepad_trigger_deadzone_var.get()
+        vertical = (self.trigger_value(pad.bRightTrigger, trigger_deadzone) -
+                    self.trigger_value(pad.bLeftTrigger, trigger_deadzone))
+        roll_axis = ((1.0 if pad.wButtons & self.binding_code("roll_right") else 0.0) -
+                     (1.0 if pad.wButtons & self.binding_code("roll_left") else 0.0))
+        if max(abs(lx), abs(ly), abs(rx), abs(ry), abs(vertical), abs(roll_axis)) < .015:
+            return
+        if self.mode == "preview":
+            self.cancel_native_preview()
+        camera, target = self.camera_values()
+        forward = self._norm(tuple(target[index] - camera[index] for index in range(3)))
+        look_distance = max(.1, math.sqrt(sum((target[index] - camera[index]) ** 2 for index in range(3))))
+        look_push = min(1.0, math.hypot(lx, ly))
+        move_push = min(1.0, math.sqrt(rx * rx + ry * ry + vertical * vertical))
+        look_sensitivity = max(.2, min(3.0, self.gamepad_look_sensitivity_var.get()))
+        look_sensitivity *= 1.0 + max(0.0, self.gamepad_look_acceleration_var.get()) * look_push * look_push
+        move_sensitivity = max(.2, min(3.0, self.gamepad_move_sensitivity_var.get()))
+        move_sensitivity *= 1.0 + max(0.0, self.gamepad_move_acceleration_var.get()) * move_push * move_push
+        yaw = math.atan2(forward[0], forward[2]) + lx * 1.55 * look_sensitivity * dt
+        pitch = math.asin(max(-.999, min(.999, forward[1]))) - ly * 1.35 * look_sensitivity * dt
+        pitch = max(-math.radians(88), min(math.radians(88), pitch))
+        forward = (math.sin(yaw) * math.cos(pitch), math.sin(pitch), math.cos(yaw) * math.cos(pitch))
+        right = self._norm(self._cross(forward, (0.0, 1.0, 0.0)))
+        move_speed = max(.5, min(80.0, look_distance * .48)) * move_sensitivity * dt
+        shift = tuple((forward[index] * ry + right[index] * rx) * move_speed for index in range(3))
+        shift = (shift[0], shift[1] + vertical * move_speed, shift[2])
+        moved_camera = tuple(camera[index] + shift[index] for index in range(3))
+        moved_target = tuple(moved_camera[index] + forward[index] * look_distance for index in range(3))
+        self.cam_roll_var.set(max(-180.0, min(180.0, self.cam_roll_var.get() + roll_axis * 58.0 * dt)))
+        self.set_camera_values(moved_camera, moved_target, False)
+        self.interactive_camera_changed()
+
+    def save_current_position(self) -> None:
+        camera, target = self.camera_values()
+        self.saved_positions.append({"camera": camera, "target": target, "fov": self.cam_fov_var.get(),
+                                     "roll": self.cam_roll_var.get()})
+        self.saved_positions = self.saved_positions[-5:]
+        self.saved_recall_index = len(self.saved_positions) - 1
+        self.show_render_state(f"位置已保存 · {len(self.saved_positions)}/5", "#55d7ff")
+        self.root.after(1300, lambda: self.state.place_forget() if self.mode == "idle" else None)
+
+    def restore_saved_position(self, index: int) -> None:
+        if not self.saved_positions:
+            return
+        index = max(0, min(len(self.saved_positions) - 1, index))
+        saved = self.saved_positions[index]
+        self.cam_fov_var.set(float(saved["fov"]))
+        self.cam_roll_var.set(float(saved["roll"]))
+        self.set_camera_values(saved["camera"], saved["target"], False)
+        self.saved_recall_index = index - 1 if index > 0 else len(self.saved_positions) - 1
+        self.interactive_camera_changed()
+
+    def restore_previous_position(self) -> None:
+        if not self.saved_positions:
+            return
+        if self.saved_recall_index < 0:
+            self.saved_recall_index = len(self.saved_positions) - 1
+        self.restore_saved_position(self.saved_recall_index)
+
+    def apply_preview_fullscreen(self) -> None:
+        enabled = bool(self.fullscreen_preview_var.get())
+        resolution = self.fullscreen_resolution_var.get()
+        if enabled and re.fullmatch(r"\d+x\d+", resolution):
+            width, height = map(int, resolution.split("x"))
+            self.root.geometry(f"{width}x{height}+0+0")
+        self.root.attributes("-fullscreen", enabled)
+        if enabled:
+            self.side_shell.pack_forget()
+            self.timeline_panel.pack_forget(); self.progress_panel.pack_forget(); self.bottom_panel.pack_forget()
+            self.preview.focus_set()
+        else:
+            self.side_shell.pack(side="right", fill="y")
+            self.timeline_panel.pack(fill="x")
+            self.progress_panel.pack(fill="x")
+            self.bottom_panel.pack(fill="x")
+        self.request_realtime_preview(immediate=True)
+
+    def native_preview_resolution(self) -> str:
+        value = self.fullscreen_resolution_var.get()
+        if self.fullscreen_preview_var.get() and re.fullmatch(r"\d+x\d+", value):
+            return value
+        return "1280x720"
+
+    def realtime_preview_width_cap(self) -> int:
+        value = self.fullscreen_resolution_var.get()
+        width = int(value.split("x", 1)[0]) if re.fullmatch(r"\d+x\d+", value) else 1920
+        return {1280: 640, 1920: 760, 2560: 900, 3840: 1080}.get(width, 760)
+
+    def preview_refresh_ms(self) -> int:
+        try:
+            rate = max(30, min(240, int(self.preview_refresh_rate_var.get())))
+        except (tk.TclError, ValueError):
+            rate = 60
+        return max(4, round(1000 / rate))
+
+    def draw_gamepad_overlay(self) -> None:
+        if not hasattr(self, "preview"):
+            return
+        self.preview.delete("controller_overlay")
+        width, height = self.preview.winfo_width(), self.preview.winfo_height()
+        if self.gamepad_hud_open:
+            panel_width = min(410, max(320, width // 3))
+            left, top, right = width - panel_width - 24, 70, width - 24
+            items = self.hud_items()
+            bottom = min(height - 35, top + 54 + len(items) * 34)
+            self.preview.create_rectangle(left, top, right, bottom, fill="#07101a", outline="#2d526f",
+                                          width=2, stipple="gray75", tags="controller_overlay")
+            self.preview.create_text(left + 18, top + 18, anchor="nw", text="RIOptiX  ·  HUD",
+                                     fill="#ffad33", font=("Consolas", 13, "bold"), tags="controller_overlay")
+            for index, (label, variable, _spec) in enumerate(items):
+                y = top + 58 + index * 34
+                if index == self.gamepad_hud_index:
+                    self.preview.create_rectangle(left + 10, y - 6, right - 10, y + 24, fill="#153048",
+                                                  outline="#55d7ff", tags="controller_overlay")
+                value = variable.get()
+                if isinstance(value, float): value = f"{value:.2f}".rstrip("0").rstrip(".")
+                marker = "  ◀ EDIT ▶" if index == self.gamepad_hud_index and self.gamepad_hud_editing else ""
+                self.preview.create_text(left + 20, y + 9, anchor="w", text=label, fill="#9ab3ce",
+                                         font=("Microsoft YaHei UI", 10), tags="controller_overlay")
+                self.preview.create_text(right - 20, y + 9, anchor="e", text=f"{value}{marker}", fill="#ffb13b",
+                                         font=("Consolas", 10), tags="controller_overlay")
+        elif self.position_menu_open:
+            left, top, right = max(30, width // 2 - 260), max(60, height // 2 - 150), min(width - 30, width // 2 + 260)
+            bottom = top + 95 + max(1, len(self.saved_positions)) * 42
+            self.preview.create_rectangle(left, top, right, bottom, fill="#07101a", outline="#ff9500",
+                                          width=2, stipple="gray75", tags="controller_overlay")
+            self.preview.create_text(left + 22, top + 20, anchor="nw", text="已保存位置  ·  A 确认 / B 退出",
+                                     fill="#ffb13b", font=("Microsoft YaHei UI", 12, "bold"), tags="controller_overlay")
+            if not self.saved_positions:
+                self.preview.create_text((left + right) // 2, top + 78, text="还没有保存的位置", fill="#7187a4",
+                                         font=("Microsoft YaHei UI", 11), tags="controller_overlay")
+            for index, saved in enumerate(self.saved_positions):
+                camera = saved["camera"]
+                y = top + 75 + index * 42
+                prefix = "▶" if index == self.position_menu_index else " "
+                self.preview.create_text(left + 24, y, anchor="w",
+                                         text=f"{prefix} {index + 1}   X {camera[0]:.0f}   Y {camera[1]:.0f}   Z {camera[2]:.0f}",
+                                         fill="#55d7ff" if index == self.position_menu_index else "#9ab3ce",
+                                         font=("Consolas", 11, "bold"), tags="controller_overlay")
+        self.preview.tag_raise("controller_overlay")
+
+    def export_gamepad_snapshot(self) -> None:
+        if self.preview_source is None:
+            return
+        camera, _target = self.camera_values()
+        folder = Path(self.export_dir_var.get()) if self.export_dir_var.get().strip() else Path.home() / "Pictures" / "RIOptiX"
+        folder.mkdir(parents=True, exist_ok=True)
+        stamp = time.strftime("%Y%m%d_%H%M%S")
+        name = f"RIOptiX_x{camera[0]:.0f}_y{camera[1]:.0f}_z{camera[2]:.0f}_{stamp}.png"
+        destination = folder / name
+        try:
+            self.preview_source.save(destination, format="PNG")
+            self.export_dir_var.set(str(folder))
+            self.show_render_state(f"PNG 已保存 · {name}", "#77e6a0")
+            self.root.after(1800, lambda: self.state.place_forget() if self.mode == "idle" else None)
+        except OSError as exc:
+            messagebox.showerror("导出失败", str(exc))
+
+    def visual_record_values(self) -> dict[str, object]:
+        return {
+            "fov": self.cam_fov_var.get(), "roll": self.cam_roll_var.get(), "iso": self.iso_var.get(),
+            "ptsize": self.point_var.get(), "structsize": self.struct_var.get(), "dark": self.dark_var.get(),
+            "floor": self.floor_var.get(), "opacity": self.opacity_var.get(), "viewrange": self.view_var.get(),
+            "glowsharp": self.glow_sharpness_var.get(), "farglow": self.far_glow_var.get(),
+            "bloomstrength": self.bloom_strength_var.get(), "bloomradius": self.bloom_radius_var.get(),
+            "bloomthreshold": self.bloom_threshold_var.get(), "highlightcompression": self.highlight_compression_var.get(),
+            "sharpen": self.sharpen_var.get(), "sharpenradius": self.sharpen_radius_var.get(),
+            "sample": self.sample_var.get(), "delta_cutoff": self.delta_var.get(),
+            "mode": 1 if self.canonical_option(self.mode_var.get()) == "连续结构" else 0,
+            "color": "|".join(color for _position, color in sorted(self.colormap)),
+            "colorpos": "|".join(f"{position:.6g}" for position, _color in sorted(self.colormap)),
+        }
+
+    def record_camera_sample(self, force: bool = False) -> None:
+        if not self.path_recording:
+            return
+        elapsed = max(0.0, time.monotonic() - self.path_record_started)
+        if not force and self.path_record_last_sample >= 0 and elapsed - self.path_record_last_sample < .08:
+            return
+        camera, target = self.camera_values()
+        sample: dict[str, object] = {"time": elapsed, "x": camera[0], "y": camera[1], "z": camera[2],
+                                     "tx": target[0], "ty": target[1], "tz": target[2]}
+        sample.update(self.visual_record_values())
+        self.recorded_path.append(sample)
+        self.path_record_last_sample = elapsed
+
+    def toggle_path_recording(self) -> None:
+        if not self.path_recording:
+            self.path_recording = True
+            self.path_record_started = time.monotonic()
+            self.path_record_last_sample = -1.0
+            self.recorded_path = []
+            self.record_camera_sample(force=True)
+            self.show_render_state("路径录制中 · Y 结束", "#ff5e8a")
+        else:
+            self.record_camera_sample(force=True)
+            self.path_recording = False
+            self.save_recorded_path()
+
+    def save_recorded_path(self) -> None:
+        if not self.recorded_path:
+            return
+        duration_seconds = max(1.0 / max(1, self.fps_var.get()), float(self.recorded_path[-1]["time"]))
+        if len(self.recorded_path) == 1:
+            duplicate = dict(self.recorded_path[0]); duplicate["time"] = duration_seconds
+            self.recorded_path.append(duplicate)
+        try:
+            fields, source_rows, _numeric = self.load_effective_table(self.write_effective_csv())
+            base = dict(source_rows[0])
+        except (OSError, ValueError, KeyError):
+            fields, base = ["frame"], {}
+        required = {"frame", "dur", "x", "y", "z", "tx", "ty", "tz"}
+        for sample in self.recorded_path:
+            required.update(sample.keys())
+        required.discard("time")
+        for field in sorted(required):
+            if field not in fields: fields.append(field)
+        rows = []
+        for sample in self.recorded_path:
+            row = dict(base)
+            row.update({key: value for key, value in sample.items() if key != "time"})
+            row["frame"] = f"{float(sample['time']) * max(1, self.fps_var.get()):.6f}"
+            row["dur"] = f"{duration_seconds:.6f}"
+            rows.append(row)
+        RECORDED_PATHS.mkdir(parents=True, exist_ok=True)
+        destination = RECORDED_PATHS / f"RIOptiX_path_{time.strftime('%Y%m%d_%H%M%S')}.csv"
+        with destination.open("w", encoding="utf-8", newline="") as handle:
+            writer = csv.DictWriter(handle, fieldnames=fields, extrasaction="ignore", lineterminator="\n")
+            writer.writeheader(); writer.writerows(rows)
+        self.csv_path = destination
+        self.csv_var.set(str(destination))
+        self.record_mode_var.set(self.localized_option("关键帧文件"))
+        self.load_frame_range()
+        self.show_render_state(f"路径已保存 · {destination.name}", "#77e6a0")
+        self.root.after(2600, lambda: self.state.place_forget() if self.mode == "idle" else None)
 
     def reset_timeline(self) -> None:
         self.timeline_playing=False; self.path_play_btn.configure(text="▶")
@@ -1067,12 +2098,16 @@ class RenderWindow:
         self.load_frame_range()
         self.load_panel_from_csv()
         self.read_current_camera(False)
+        self.request_realtime_preview(immediate=True)
 
     def choose_data(self) -> None:
         selected = filedialog.askopenfilename(title="选择粒子数据", initialdir=str(DATA.parent), filetypes=[("二进制数据", "*.bin"), ("所有文件", "*.*")])
         if selected:
             self.stop(silent=True)
             self.data_var.set(selected)
+            self.realtime_source = None
+            self.realtime_points = self.realtime_density = None
+            self.request_realtime_preview(immediate=True)
 
     def choose_output(self) -> None:
         selected = filedialog.asksaveasfilename(title="选择视频保存位置", initialdir=str(DEFAULT_OUTPUT.parent), initialfile=Path(self.output_var.get()).name, defaultextension=".mp4", filetypes=[("MP4 视频", "*.mp4"), ("所有文件", "*.*")])
@@ -1105,7 +2140,7 @@ class RenderWindow:
             self.export_frames_var.set(False)
 
     def export_current_frame(self) -> None:
-        if not PREVIEW.exists():
+        if self.preview_source is None:
             messagebox.showinfo("还没有画面", "请先预览或开始渲染，生成当前帧后再导出。")
             return
         selected = filedialog.asksaveasfilename(
@@ -1117,11 +2152,7 @@ class RenderWindow:
         destination = Path(selected)
         destination.parent.mkdir(parents=True, exist_ok=True)
         try:
-            if destination.suffix.lower() == ".png":
-                shutil.copy2(PREVIEW, destination)
-            else:
-                with Image.open(PREVIEW) as source:
-                    source.save(destination)
+            self.preview_source.save(destination)
             self.export_dir_var.set(str(destination.parent))
         except OSError as exc:
             messagebox.showerror("导出失败", str(exc))
@@ -1191,11 +2222,9 @@ class RenderWindow:
             pass
 
     def schedule_preview(self) -> None:
-        if not self.auto_preview_var.get() or self.mode != "idle" or self.closing:
+        if not self.auto_preview_var.get() or self.mode == "render" or self.closing:
             return
-        if self.preview_timer:
-            self.root.after_cancel(self.preview_timer)
-        self.preview_timer = self.root.after(700, self.start_preview)
+        self.request_realtime_preview()
 
     def write_effective_csv(self) -> Path:
         """Write GUI-owned values over every CSV row; GUI values always win."""
@@ -1421,6 +2450,10 @@ class RenderWindow:
                 "--ffmpeg", str(FFMPEG), "--crf", crf, "--preset", preset]
 
     def start_preview(self) -> None:
+        if self.mode == "render":
+            return
+        if self.mode == "preview":
+            self.cancel_native_preview()
         if not self.csv_path or not self.validate_runtime():
             return
         self.preview_timer = None
@@ -1432,6 +2465,7 @@ class RenderWindow:
         script = self.write_preview_csv()
         self.generation += 1; token = self.generation
         self.mode = "preview"
+        self.preview_badge.configure(text=f"{self.backend_var.get().upper()} · PREPARING", fg="#ffb13b")
         source, sample, delta = self.data_path, self.sample_var.get(), self.delta_var.get()
         def prepare() -> None:
             try:
@@ -1755,7 +2789,7 @@ class RenderWindow:
                     continue
                 if line.startswith("__PREVIEW_READY__"):
                     runtime, script, output = map(Path, line[17:].split("\t"))
-                    command = self.base_command(output, "960x540", "ultrafast", "18", script,
+                    command = self.base_command(output, self.native_preview_resolution(), "ultrafast", "18", script,
                                                 backend=self.backend_var.get(), data_path=runtime)
                     self.mode = "idle"
                     self.launch(command, "preview", output)
@@ -1816,6 +2850,17 @@ class RenderWindow:
                     self.append(line)
         except queue.Empty:
             pass
+        try:
+            while True:
+                token, image = self.realtime_results.get_nowait()
+                if token == self.realtime_generation and self.preview_kind == "realtime":
+                    self.preview_source = image
+                    self.draw_preview_image()
+        except queue.Empty:
+            pass
+        if self.realtime_pending and not self.realtime_worker_active and self.mode != "render":
+            self.realtime_pending = False
+            self._launch_realtime_worker()
         if (self.mode == "render" and self.render_stage == "gpu" and self.render_total
                 and self.seconds_per_frame and not self.paused):
             estimate = self.render_completed + min(self.render_chunk_size * .95,
@@ -1826,7 +2871,7 @@ class RenderWindow:
             self.metrics.configure(text=f"GPU 渲染  {percent:6.2f}% · 帧约 {int(estimate)} / {self.render_total} · 剩余 {duration(eta)}")
         self.refresh_preview()
         if not self.closing:
-            self.root.after(100, self.poll)
+            self.root.after(self.preview_refresh_ms(), self.poll)
 
     def refresh_preview(self) -> None:
         try:
@@ -1836,6 +2881,8 @@ class RenderWindow:
             with Image.open(PREVIEW) as source:
                 self.preview_source = source.convert("RGB").copy()
             self.preview_mtime = mtime
+            self.preview_kind = "native"
+            self.preview_badge.configure(text=f"{self.backend_var.get().upper()} · NATIVE", fg="#ffb13b")
             self.draw_preview_image()
         except (FileNotFoundError, OSError, tk.TclError):
             pass
@@ -1843,7 +2890,8 @@ class RenderWindow:
     def schedule_preview_resize(self, _event=None) -> None:
         if self.preview_resize_timer:
             self.root.after_cancel(self.preview_resize_timer)
-        self.preview_resize_timer = self.root.after(80, self.draw_preview_image)
+        callback = self.request_realtime_preview if self.preview_kind == "realtime" else self.draw_preview_image
+        self.preview_resize_timer = self.root.after(80, callback)
 
     def draw_preview_image(self) -> None:
         self.preview_resize_timer = None
@@ -1860,8 +2908,13 @@ class RenderWindow:
         self.preview.delete("placeholder")
         self.preview.create_image(width // 2, height // 2, image=self.photo, anchor="center", tags="rendered")
         self.preview.tag_lower("rendered")
+        self.draw_gamepad_overlay()
 
     def close(self) -> None:
+        if self.controller_save_timer:
+            self.root.after_cancel(self.controller_save_timer)
+        self.save_controller_config()
+        self.stop_gamepad_vibration()
         self.closing = True
         self.stop(silent=True)
         self.cleanup_temporary_videos()
