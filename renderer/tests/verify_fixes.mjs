@@ -11,6 +11,7 @@ const optixSource = fs.readFileSync(new URL("src/optix_renderer.cpp", root), "ut
 const optixKernelSource = fs.readFileSync(new URL("src/optix_splat.cu", root), "utf8");
 const guiSource = fs.readFileSync(new URL("../../app/render_gui.py", import.meta.url), "utf8");
 const particleCacheSource = fs.readFileSync(new URL("../../app/particle_cache.py", import.meta.url), "utf8");
+const particleImportSource = fs.readFileSync(new URL("../../app/particle_import.py", import.meta.url), "utf8");
 const cmakeSource = fs.readFileSync(new URL("CMakeLists.txt", root), "utf8");
 const productRoot = new URL("../../", import.meta.url);
 const installerSource = fs.readFileSync(new URL("installer/RIOptiX.iss", productRoot), "utf8");
@@ -56,6 +57,11 @@ assert(guiSource.includes("gamepad_left_deadzone_var") && guiSource.includes("ga
 assert(guiSource.includes("binding_vars") && guiSource.includes("binding_code") && guiSource.includes("BUTTON_CHOICES"), "controller button remapping is missing");
 assert(guiSource.includes("fullscreen_resolution_var") && guiSource.includes("preview_refresh_rate_var") && guiSource.includes("preview_refresh_ms"), "fullscreen preview display settings are missing");
 assert(guiSource.includes("XInputSetState") && guiSource.includes("gamepad_vibration_strength_var"), "controller vibration settings are missing");
+assert(guiSource.includes("show_session_picker") && guiSource.includes("SESSION_HISTORY"), "startup session/history picker is missing");
+assert(guiSource.includes('self.record_mode_var = tk.StringVar(value="自由操作")'), "free-camera startup mode is not the default");
+assert(guiSource.includes("prepare_particle_source") && guiSource.includes("inspect_particle_source"), "multi-format particle import is not connected to the GUI");
+assert(particleImportSource.includes('".h5"') && particleImportSource.includes('".fits"') && particleImportSource.includes('".dat"'), "requested particle table formats are missing");
+assert(particleImportSource.includes("无法从表头识别"), "unrecognised XYZ headers do not report a clear error");
 assert(guiSource.includes("toggle_path_recording") && guiSource.includes("save_recorded_path"), "gamepad path recording is missing");
 assert(guiSource.includes("save_current_position") && guiSource.includes("restore_previous_position"), "five-slot camera position history is missing");
 assert(guiSource.includes("draw_gamepad_overlay") && guiSource.includes("hud_items"), "controller HUD is missing");

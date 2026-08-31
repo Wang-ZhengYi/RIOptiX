@@ -1,3 +1,5 @@
 pyinstaller==6.16.0
 numpy>=1.26,<3
 Pillow>=10,<13
+h5py>=3.11,<4
+astropy>=6.1,<8

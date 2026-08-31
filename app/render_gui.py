@@ -21,6 +21,8 @@ import numpy as np
 from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageTk
 
 from particle_cache import prepare_particle_cache
+from particle_import import (ParticleImportError, inspect_particle_source,
+                             prepare_particle_source, sample_particle_source)
 
 FROZEN = bool(getattr(sys, "frozen", False))
 APP_DIR = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parents[1]
@@ -52,6 +54,8 @@ WORK = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "RIOptiX"
 HARDWARE_CONFIG = WORK / "hardware.json"
 LANGUAGE_CONFIG = WORK / "ui_language.txt"
 CONTROLLER_CONFIG = WORK / "controller.json"
+SESSION_HISTORY = WORK / "session_history.json"
+IMPORT_CACHE = WORK / "import_cache"
 RECORDED_PATHS = Path.home() / "Documents" / "RIOptiX" / "paths"
 
 
@@ -111,6 +115,7 @@ ZH_EN = {
     "路径参数（高级）  /  PATH": "PATH (ADVANCED)", "起始半径": "Start radius", "中段半径": "Mid radius",
     "上帝半径": "God-view radius", "螺旋圈数": "Orbit turns", "起始相位°": "Start phase °",
     "输出与交互  /  OUTPUT": "OUTPUT & INTERACTION", "路径模式": "Path mode", "关键帧 CSV": "Keyframe CSV",
+    "打开会话 / 历史记录…": "Open session / history…", "启动时不自动载入任何路径": "No paths are loaded automatically",
     "粒子数据": "Particle data", "视频保存": "Video output", "选择…": "Browse…", "渲染后端": "Render backend",
     "动态范围": "Dynamic range", "H.264 直放 · HDR 需 HEVC": "H.264 compatible · HDR requires HEVC",
     "自动预览": "Auto preview", "视频时长": "Duration", "导出当前帧…": "Export current frame…",
@@ -324,10 +329,11 @@ class RenderWindow:
         self.process: subprocess.Popen[str] | None = None
         self.mode, self.generation = "idle", 0
         self.events: queue.Queue[tuple[int, str]] = queue.Queue()
-        self.csv_path: Path | None = DEFAULT_CSV
-        self.data_path = DATA
-        self.output_path = DEFAULT_OUTPUT
-        self.record_mode_var = tk.StringVar(value="关键帧文件")
+        self.csv_path: Path | None = None
+        self.data_path: Path | None = None
+        self.output_path: Path | None = None
+        self.startup_cancelled = False
+        self.record_mode_var = tk.StringVar(value="自由操作")
         self.cam_x_var = tk.DoubleVar(value=188.36)
         self.cam_y_var = tk.DoubleVar(value=151.50)
         self.cam_z_var = tk.DoubleVar(value=163.26)
@@ -476,9 +482,16 @@ class RenderWindow:
         self._build()
         self.install_controller_config_traces()
         self.cam_fov_var.trace_add("write", self.sync_focal_from_fov)
-        self.load_frame_range()
-        self.load_panel_from_csv()
-        self.read_current_camera(schedule=False)
+        if not self.show_session_picker(startup=True):
+            self.startup_cancelled = True
+            self.root.destroy()
+            return
+        if self.csv_path:
+            self.load_frame_range()
+            self.load_panel_from_csv()
+            self.read_current_camera(schedule=False)
+        self.start_btn.configure(state="normal" if self.can_start_render() else "disabled")
+        self.play_btn.configure(state="normal" if self.output_path and self.output_path.exists() else "disabled")
         self.initialize_gamepad()
         if self.fullscreen_preview_var.get():
             self.root.after(0, self.apply_preview_fullscreen)
@@ -621,7 +634,7 @@ class RenderWindow:
                   foreground=[("active", cyan), ("disabled", dim)])
         style.configure("TEntry", fieldbackground="#07101a", foreground=text_fg, bordercolor="#20344a", insertcolor=cyan)
 
-        self.csv_var = tk.StringVar(value=str(DEFAULT_CSV)); self.data_var = tk.StringVar(value=str(DATA)); self.output_var = tk.StringVar(value=str(DEFAULT_OUTPUT))
+        self.csv_var = tk.StringVar(value=""); self.data_var = tk.StringVar(value=""); self.output_var = tk.StringVar(value="")
         app = tk.Frame(self.root, bg=bg); app.pack(fill="both", expand=True)
         self.app_shell = app
         left = tk.Frame(app, bg=stage_bg, highlightbackground=line, highlightthickness=1); left.pack(side="left", fill="both", expand=True)
@@ -705,8 +718,7 @@ class RenderWindow:
         self.start_btn = ttk.Button(bottom, text="● 开始渲染", style="Accent.TButton", command=self.start_render); self.start_btn.pack(side="left", padx=10, pady=8)
         self.pause_btn = ttk.Button(bottom, text="暂停", command=self.toggle_pause, state="disabled"); self.pause_btn.pack(side="left", padx=4)
         self.stop_btn = ttk.Button(bottom, text="停止", command=self.stop, state="disabled"); self.stop_btn.pack(side="left", padx=4)
-        self.play_btn = ttk.Button(bottom, text="▶ 播放成片", command=self.play_output,
-                                   state="normal" if DEFAULT_OUTPUT.exists() else "disabled")
+        self.play_btn = ttk.Button(bottom, text="▶ 播放成片", command=self.play_output, state="disabled")
         self.play_btn.pack(side="left", padx=4)
         tk.Label(bottom, text="关闭窗口将停止当前任务", fg=dim, bg=panel_bg,
                  font=("Microsoft YaHei UI", 9)).pack(side="right", padx=12)
@@ -857,6 +869,9 @@ class RenderWindow:
         slider(path_panel, "起始相位°", self.path_phase_var, 0, 360, 5)
 
         output = section("输出与交互  /  OUTPUT")
+        session_row = tk.Frame(output, bg=card); session_row.pack(fill="x", pady=(0, 6))
+        ttk.Button(session_row, text="打开会话 / 历史记录…", command=self.show_session_picker).pack(side="left")
+        tk.Label(session_row, text="启动时不自动载入任何路径", fg=dim, bg=card).pack(side="left", padx=8)
         workflow_row = tk.Frame(output, bg=card); workflow_row.pack(fill="x", pady=(0, 6))
         tk.Label(workflow_row, text="路径模式", width=11, anchor="w", fg="#8192b0", bg=card).pack(side="left")
         self.workflow_box = ttk.Combobox(workflow_row, textvariable=self.record_mode_var,
@@ -1184,25 +1199,29 @@ class RenderWindow:
 
         def load() -> None:
             try:
-                with source.open("rb") as handle:
-                    count = int.from_bytes(handle.read(4), "little", signed=True)
-                if count <= 0 or source.stat().st_size < 4 + count * 16:
-                    raise ValueError("invalid particle preview source")
-                records = np.memmap(source, dtype="<f4", mode="r", offset=4, shape=(count, 4))
-                block_size = min(4096, count)
-                block_count = min(112, max(1, count // block_size))
-                starts = np.linspace(0, max(0, count - block_size), block_count, dtype=np.int64)
-                sample = np.concatenate([np.asarray(records[start:start + block_size]) for start in starts])
-                valid = np.isfinite(sample).all(axis=1)
-                sample = sample[valid]
-                rho = np.maximum(sample[:, 3].astype(np.float64), 1e-20)
+                if source.suffix.lower() == ".bin":
+                    with source.open("rb") as handle:
+                        count = int.from_bytes(handle.read(4), "little", signed=True)
+                    if count <= 0 or source.stat().st_size < 4 + count * 16:
+                        raise ValueError("invalid particle preview source")
+                    records = np.memmap(source, dtype="<f4", mode="r", offset=4, shape=(count, 4))
+                    block_size = min(4096, count)
+                    block_count = min(112, max(1, count // block_size))
+                    starts = np.linspace(0, max(0, count - block_size), block_count, dtype=np.int64)
+                    sample = np.concatenate([np.asarray(records[start:start + block_size]) for start in starts])
+                    valid = np.isfinite(sample).all(axis=1)
+                    sample = sample[valid]
+                    positions, raw_density = sample[:, :3], sample[:, 3]
+                else:
+                    positions, raw_density = sample_particle_source(source)
+                rho = np.maximum(np.asarray(raw_density, dtype=np.float64), 1e-20)
                 logged = np.log1p(rho / max(float(np.median(rho)), 1e-20))
                 low, high = np.percentile(logged, (3.0, 99.7))
                 density = np.clip((logged - low) / max(1e-9, high - low), 0.0, 1.0).astype(np.float32)
-                self.realtime_points = np.ascontiguousarray(np.mod(sample[:, :3], 250.0), dtype=np.float32)
+                self.realtime_points = np.ascontiguousarray(np.mod(positions, 250.0), dtype=np.float32)
                 self.realtime_density = density
                 self.realtime_source = source
-            except (OSError, ValueError, MemoryError):
+            except (OSError, ValueError, MemoryError, ParticleImportError):
                 pass
             finally:
                 self.realtime_loading = False
@@ -2039,11 +2058,15 @@ class RenderWindow:
         if mode=="关键帧文件": self.load_frame_range()
         else:
             end=max(1,int(round((self.video_duration_seconds(False) or 30.0)*max(1,self.fps_var.get()))));self.timeline_slider.low=0;self.timeline_slider.high=end;self.timeline_slider.step=max(1,end/1000);self.frame_var.set(0);self.timeline_slider.draw()
-        self.schedule_preview()
+        self.sync_paths(); self.start_btn.configure(state="normal" if self.can_start_render() else "disabled")
+        self.remember_current_session(); self.schedule_preview()
 
     def generate_mode_csv(self) -> Path:
         mode=self.canonical_option(self.record_mode_var.get())
-        if mode=="关键帧文件": return self.csv_path
+        if mode=="关键帧文件":
+            if not self.csv_path:
+                raise ValueError("关键帧模式尚未选择相机 CSV。")
+            return self.csv_path
         WORK.mkdir(parents=True,exist_ok=True); duration_seconds=self.video_duration_seconds(False) or 30.0; fps=max(1,self.fps_var.get()); end=max(1,int(round(duration_seconds*fps)))
         fields=["frame","x","y","z","tx","ty","tz","roll","fov","iso","halox","haloy","haloz","dur","r0","rmid","rgod","turns","th0"]
         rows=[]; halo=(self.halo_x_var.get(),self.halo_y_var.get(),self.halo_z_var.get())
@@ -2087,38 +2110,229 @@ class RenderWindow:
         self.state.configure(text=f"●  {text}", fg=color)
         self.state.place(relx=1.0, x=-12, y=12, anchor="ne")
 
+    @staticmethod
+    def load_session_history() -> list[dict[str, str]]:
+        try:
+            values = json.loads(SESSION_HISTORY.read_text(encoding="utf-8-sig"))
+            if isinstance(values, list):
+                return [item for item in values if isinstance(item, dict)][:12]
+        except (OSError, ValueError, TypeError, json.JSONDecodeError):
+            pass
+        return []
+
+    @staticmethod
+    def validate_camera_csv(path: Path) -> None:
+        try:
+            with path.open("r", encoding="utf-8-sig", newline="") as source:
+                reader = csv.DictReader(source)
+                fields = {_normal.strip().lower() for _normal in (reader.fieldnames or [])}
+                rows = []
+                for row in reader:
+                    rows.append(row)
+                    if len(rows) >= 2:
+                        break
+        except OSError as exc:
+            raise ValueError(f"无法读取相机 CSV：{exc}") from exc
+        missing = {"frame", "x", "y", "z"} - fields
+        if missing:
+            raise ValueError("相机 CSV 缺少列：" + ", ".join(sorted(missing)))
+        if len(rows) < 2:
+            raise ValueError("相机 CSV 至少需要两个关键帧。")
+
+    def remember_session(self, mode: str, csv_path: str, data_path: str, output_path: str) -> None:
+        entry = {"mode": mode, "csv": csv_path, "data": data_path, "output": output_path,
+                 "used": time.strftime("%Y-%m-%d %H:%M")}
+        history = [item for item in self.load_session_history()
+                   if not (item.get("mode") == mode and item.get("csv", "") == csv_path and
+                           item.get("data", "") == data_path and item.get("output", "") == output_path)]
+        history.insert(0, entry)
+        WORK.mkdir(parents=True, exist_ok=True)
+        building = SESSION_HISTORY.with_suffix(".json.building")
+        building.write_text(json.dumps(history[:12], ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(building, SESSION_HISTORY)
+
+    def apply_session_selection(self, mode: str, csv_path: str, data_path: str,
+                                output_path: str, refresh: bool) -> None:
+        self.stop(silent=True)
+        self.record_mode_var.set(self.localized_option(mode))
+        self.camera_override = mode == "自由操作"
+        self.csv_var.set(csv_path if mode == "关键帧文件" else "")
+        self.data_var.set(data_path)
+        self.output_var.set(output_path)
+        self.sync_paths()
+        self.realtime_source = None
+        self.realtime_points = self.realtime_density = None
+        if mode != "关键帧文件":
+            end = max(1, int(round((self.video_duration_seconds(False) or 30.0) * max(1, self.fps_var.get()))))
+            self.frame_var.set(0); self.timeline_slider.low = 0; self.timeline_slider.high = end
+            self.timeline_slider.step = max(1, end / 1000); self.timeline_slider.draw()
+        if refresh:
+            if self.csv_path:
+                self.load_frame_range(); self.load_panel_from_csv(); self.read_current_camera(False)
+            self.start_btn.configure(state="normal" if self.can_start_render() else "disabled")
+            self.play_btn.configure(state="normal" if self.output_path and self.output_path.exists() else "disabled")
+            self.request_realtime_preview(immediate=True)
+
+    def show_session_picker(self, startup: bool = False) -> bool:
+        dialog = tk.Toplevel(self.root)
+        dialog.title("RIOptiX · 选择本次会话")
+        dialog.geometry("820x430")
+        dialog.resizable(False, False)
+        dialog.configure(bg="#07101a")
+        dialog.transient(self.root)
+        dialog.grab_set()
+        dialog.lift()
+        dialog.focus_force()
+        selected = {"ok": False}
+        history = self.load_session_history()
+        labels = [f"{item.get('used', '')}  ·  {item.get('mode', '')}  ·  {Path(item.get('data', '')).name}"
+                  for item in history]
+        mode_var = tk.StringVar(value=self.localized_option(self.canonical_option(self.record_mode_var.get()) or "自由操作"))
+        csv_var = tk.StringVar(value=self.csv_var.get())
+        data_var = tk.StringVar(value=self.data_var.get())
+        output_var = tk.StringVar(value=self.output_var.get())
+        history_var = tk.StringVar(value="")
+        card = tk.Frame(dialog, bg="#0d1622", highlightbackground="#263951", highlightthickness=1)
+        card.pack(fill="both", expand=True, padx=22, pady=22)
+        tk.Label(card, text="选择本次渲染会话", bg="#0d1622", fg="#dce9f7",
+                 font=("Microsoft YaHei UI", 17, "bold")).pack(anchor="w", padx=20, pady=(17, 2))
+        tk.Label(card, text="不会自动载入默认 CSV、粒子数据或输出路径；可新选文件，也可恢复最近记录。",
+                 bg="#0d1622", fg="#7187a4", font=("Microsoft YaHei UI", 9)).pack(anchor="w", padx=20, pady=(0, 13))
+
+        form = tk.Frame(card, bg="#0d1622"); form.pack(fill="x", padx=20)
+        def labelled_row(label: str) -> tk.Frame:
+            row = tk.Frame(form, bg="#0d1622"); row.pack(fill="x", pady=4)
+            tk.Label(row, text=label, width=13, anchor="w", bg="#0d1622", fg="#8192b0").pack(side="left")
+            return row
+        history_row = labelled_row("最近历史")
+        history_box = ttk.Combobox(history_row, textvariable=history_var, values=labels,
+                                   state="readonly", width=70)
+        history_box.pack(side="left", fill="x", expand=True)
+        mode_row = labelled_row("路径模式")
+        mode_box = ttk.Combobox(mode_row, textvariable=mode_var,
+                                values=tuple(self.localized_option(value) for value in ("自由操作", "关键帧文件", "预设路径")),
+                                state="readonly", width=22)
+        mode_box.pack(side="left")
+        csv_row = labelled_row("相机路径 CSV")
+        csv_entry = ttk.Entry(csv_row, textvariable=csv_var, width=65); csv_entry.pack(side="left", fill="x", expand=True)
+        data_row = labelled_row("粒子数据")
+        ttk.Entry(data_row, textvariable=data_var, width=65).pack(side="left", fill="x", expand=True)
+        output_row = labelled_row("视频保存")
+        ttk.Entry(output_row, textvariable=output_var, width=65).pack(side="left", fill="x", expand=True)
+
+        def browse_csv() -> None:
+            value = filedialog.askopenfilename(parent=dialog, title="选择相机关键帧 CSV",
+                                               filetypes=[("CSV 文件", "*.csv"), ("所有文件", "*.*")])
+            if value: csv_var.set(value)
+        csv_button = ttk.Button(csv_row, text="选择…", width=8, command=browse_csv)
+        csv_button.pack(side="left", padx=(7, 0))
+        def browse_data() -> None:
+            value = filedialog.askopenfilename(
+                parent=dialog, title="选择粒子数据",
+                filetypes=[("支持的粒子数据", "*.bin *.h5 *.hdf5 *.fit *.fits *.csv *.tsv *.dat *.txt"),
+                           ("HDF5", "*.h5 *.hdf5"), ("FITS", "*.fit *.fits"),
+                           ("文本表格", "*.csv *.tsv *.dat *.txt"), ("RIOptiX BIN", "*.bin"),
+                           ("所有文件", "*.*")])
+            if value: data_var.set(value)
+        ttk.Button(data_row, text="选择…", width=8, command=browse_data).pack(side="left", padx=(7, 0))
+        def browse_output() -> None:
+            value = filedialog.asksaveasfilename(parent=dialog, title="选择视频保存位置",
+                                                 defaultextension=".mp4", filetypes=[("MP4 视频", "*.mp4")])
+            if value: output_var.set(value)
+        ttk.Button(output_row, text="选择…", width=8, command=browse_output).pack(side="left", padx=(7, 0))
+
+        status = tk.Label(card, text="", bg="#0d1622", fg="#ff6b7a", anchor="w",
+                          font=("Microsoft YaHei UI", 9))
+        status.pack(fill="x", padx=20, pady=(9, 0))
+        def update_csv_state(_event=None) -> None:
+            required = self.canonical_option(mode_var.get()) == "关键帧文件"
+            csv_entry.configure(state="normal" if required else "disabled")
+            csv_button.configure(state="normal" if required else "disabled")
+        mode_box.bind("<<ComboboxSelected>>", update_csv_state)
+        update_csv_state()
+        def restore_history(_event=None) -> None:
+            try:
+                item = history[labels.index(history_var.get())]
+            except (ValueError, IndexError):
+                return
+            mode_var.set(self.localized_option(item.get("mode", "自由操作")))
+            csv_var.set(item.get("csv", "")); data_var.set(item.get("data", "")); output_var.set(item.get("output", ""))
+            update_csv_state()
+        history_box.bind("<<ComboboxSelected>>", restore_history)
+        def confirm() -> None:
+            mode = self.canonical_option(mode_var.get())
+            csv_text, data_text, output_text = csv_var.get().strip(), data_var.get().strip(), output_var.get().strip()
+            try:
+                if mode == "关键帧文件":
+                    if not csv_text: raise ValueError("关键帧模式必须选择相机 CSV。")
+                    self.validate_camera_csv(Path(csv_text))
+                if not data_text: raise ValueError("请选择粒子数据文件。")
+                schema = inspect_particle_source(Path(data_text))
+                if not output_text: raise ValueError("请选择视频保存路径。")
+                output = Path(output_text)
+                if output.suffix.lower() != ".mp4":
+                    output = output.with_suffix(".mp4"); output_text = str(output)
+                status.configure(text=f"已识别：{schema.description}", fg="#55d7ff")
+                self.apply_session_selection(mode, csv_text, data_text, output_text, refresh=not startup)
+                self.remember_session(mode, csv_text if mode == "关键帧文件" else "", data_text, output_text)
+                selected["ok"] = True
+                dialog.destroy()
+            except (OSError, ValueError, ParticleImportError) as exc:
+                status.configure(text=str(exc), fg="#ff6b7a")
+        buttons = tk.Frame(card, bg="#0d1622"); buttons.pack(fill="x", padx=20, pady=(8, 16))
+        ttk.Button(buttons, text="进入 RIOptiX", style="Accent.TButton", command=confirm).pack(side="right")
+        ttk.Button(buttons, text="取消", command=dialog.destroy).pack(side="right", padx=8)
+        dialog.protocol("WM_DELETE_WINDOW", dialog.destroy)
+        dialog.wait_window()
+        return bool(selected["ok"])
+
     def choose_csv(self) -> None:
-        selected = filedialog.askopenfilename(title="选择相机关键帧 CSV", initialdir=str(PROJECT / "config"), filetypes=[("CSV 文件", "*.csv"), ("所有文件", "*.*")])
+        selected = filedialog.askopenfilename(title="选择相机关键帧 CSV", filetypes=[("CSV 文件", "*.csv"), ("所有文件", "*.*")])
         if not selected:
             return
+        try:
+            self.validate_camera_csv(Path(selected))
+        except (OSError, ValueError) as exc:
+            messagebox.showerror("相机 CSV 无效", str(exc)); return
         self.stop(silent=True)
-        self.csv_path = Path(selected)
-        self.csv_var.set(str(self.csv_path))
-        self.output_var.set(str(DEFAULT_OUTPUT.parent / f"{self.csv_path.stem}_optix_4k120.mp4"))
+        self.record_mode_var.set(self.localized_option("关键帧文件"))
+        self.csv_path = Path(selected); self.csv_var.set(str(self.csv_path))
         self.load_frame_range()
         self.load_panel_from_csv()
         self.read_current_camera(False)
+        self.remember_current_session()
         self.request_realtime_preview(immediate=True)
 
     def choose_data(self) -> None:
-        selected = filedialog.askopenfilename(title="选择粒子数据", initialdir=str(DATA.parent), filetypes=[("二进制数据", "*.bin"), ("所有文件", "*.*")])
+        selected = filedialog.askopenfilename(
+            title="选择粒子数据",
+            filetypes=[("支持的粒子数据", "*.bin *.h5 *.hdf5 *.fit *.fits *.csv *.tsv *.dat *.txt"),
+                       ("HDF5", "*.h5 *.hdf5"), ("FITS", "*.fit *.fits"),
+                       ("文本表格", "*.csv *.tsv *.dat *.txt"), ("RIOptiX BIN", "*.bin"),
+                       ("所有文件", "*.*")])
         if selected:
+            try:
+                schema = inspect_particle_source(Path(selected))
+            except (OSError, ParticleImportError) as exc:
+                messagebox.showerror("粒子数据无法识别", str(exc)); return
             self.stop(silent=True)
-            self.data_var.set(selected)
+            self.data_var.set(selected); self.sync_paths()
             self.realtime_source = None
             self.realtime_points = self.realtime_density = None
+            self.append(f"粒子表头识别成功：{schema.description}")
+            self.remember_current_session()
             self.request_realtime_preview(immediate=True)
 
     def choose_output(self) -> None:
-        selected = filedialog.asksaveasfilename(title="选择视频保存位置", initialdir=str(DEFAULT_OUTPUT.parent), initialfile=Path(self.output_var.get()).name, defaultextension=".mp4", filetypes=[("MP4 视频", "*.mp4"), ("所有文件", "*.*")])
+        selected = filedialog.asksaveasfilename(title="选择视频保存位置", defaultextension=".mp4", filetypes=[("MP4 视频", "*.mp4"), ("所有文件", "*.*")])
         if selected:
-            self.output_var.set(selected)
+            self.output_var.set(selected); self.sync_paths(); self.remember_current_session()
             self.play_btn.configure(state="normal" if Path(selected).exists() else "disabled")
 
     def play_output(self) -> None:
         """Open the finished MP4 in the user's default Windows video player."""
         self.sync_paths()
-        if not self.output_path.exists():
+        if not self.output_path or not self.output_path.exists():
             messagebox.showinfo("还没有成片", "请先完成视频渲染。")
             self.play_btn.configure(state="disabled")
             return
@@ -2158,9 +2372,25 @@ class RenderWindow:
             messagebox.showerror("导出失败", str(exc))
 
     def sync_paths(self) -> None:
-        self.csv_path = Path(self.csv_var.get().strip())
-        self.data_path = Path(self.data_var.get().strip())
-        self.output_path = Path(self.output_var.get().strip())
+        csv_text, data_text, output_text = (self.csv_var.get().strip(), self.data_var.get().strip(), self.output_var.get().strip())
+        self.csv_path = Path(csv_text) if csv_text else None
+        self.data_path = Path(data_text) if data_text else None
+        self.output_path = Path(output_text) if output_text else None
+
+    def camera_source_ready(self) -> bool:
+        return self.canonical_option(self.record_mode_var.get()) != "关键帧文件" or bool(self.csv_path)
+
+    def can_start_render(self) -> bool:
+        return bool(self.data_path and self.output_path and self.camera_source_ready())
+
+    def remember_current_session(self) -> None:
+        self.sync_paths()
+        if not self.data_path or not self.output_path:
+            return
+        mode = self.canonical_option(self.record_mode_var.get())
+        if mode == "关键帧文件" and not self.csv_path:
+            return
+        self.remember_session(mode, str(self.csv_path or ""), str(self.data_path), str(self.output_path))
 
     def video_duration_seconds(self, show_error: bool = False) -> float | None:
         try:
@@ -2330,12 +2560,19 @@ class RenderWindow:
 
     def runtime_data(self, source: Path, script: Path, sample: float, delta: float,
                      token: int) -> Path:
-        if source.stat().st_size <= 1_000_000_000:
-            return source
-        points, halo = self.camera_path(script)
         def report(percent: float, label: str) -> None:
             self.events.put((token, f"__CACHE__{percent:.3f}\t{label}"))
-        return prepare_particle_cache(source, PARTICLE_CACHE, sample, delta, report, points, halo)
+        imported = prepare_particle_source(
+            source, IMPORT_CACHE,
+            lambda percent, label: report(percent * .15, label),
+        )
+        if imported.stat().st_size <= 1_000_000_000:
+            return imported
+        points, halo = self.camera_path(script)
+        return prepare_particle_cache(
+            imported, PARTICLE_CACHE, sample, delta,
+            lambda percent, label: report(15.0 + percent * .85, label), points, halo,
+        )
 
     def write_preview_csv(self) -> Path:
         effective = self.write_effective_csv()
@@ -2433,12 +2670,22 @@ class RenderWindow:
             writer.writeheader(); writer.writerows(output_rows)
         return path
 
-    def validate_runtime(self) -> bool:
+    def validate_runtime(self, require_output: bool = True) -> bool:
         self.sync_paths()
-        missing = [path for path in (EXE, self.data_path, self.csv_path, FFMPEG) if not path.exists()]
+        required: list[Path | None] = [EXE, self.data_path, FFMPEG]
+        if self.canonical_option(self.record_mode_var.get()) == "关键帧文件":
+            required.append(self.csv_path)
+        missing = [path for path in required if path is None or not path.exists()]
+        if require_output and self.output_path is None:
+            missing.append(None)
         if missing:
-            messagebox.showerror("缺少运行文件", "请保持 GUI 与已部署目录结构不变：\n" + "\n".join(map(str, missing)))
+            messagebox.showerror("缺少运行文件", "请选择有效的会话文件：\n" +
+                                 "\n".join("（未选择）" if path is None else str(path) for path in missing))
             return False
+        try:
+            inspect_particle_source(self.data_path)
+        except (OSError, ParticleImportError) as exc:
+            messagebox.showerror("粒子数据无法识别", str(exc)); return False
         return True
 
     def base_command(self, output: Path, resolution: str, preset: str, crf: str,
@@ -2454,7 +2701,7 @@ class RenderWindow:
             return
         if self.mode == "preview":
             self.cancel_native_preview()
-        if not self.csv_path or not self.validate_runtime():
+        if not self.validate_runtime(require_output=False):
             return
         self.preview_timer = None
         PREVIEW.parent.mkdir(parents=True, exist_ok=True)
@@ -2477,7 +2724,7 @@ class RenderWindow:
         self.state.place_forget()
 
     def start_render(self) -> None:
-        if not self.csv_path or not self.validate_runtime():
+        if not self.validate_runtime(require_output=True):
             return
         duration_seconds = self.video_duration_seconds(True)
         if duration_seconds is None:
@@ -2753,8 +3000,8 @@ class RenderWindow:
         self.pause_btn.configure(state="disabled", text="暂停渲染")
         self.stop_btn.configure(state="disabled")
         self.preview_btn.configure(state="normal")
-        self.start_btn.configure(state="normal" if self.csv_path else "disabled")
-        self.play_btn.configure(state="normal" if self.output_path.exists() else "disabled")
+        self.start_btn.configure(state="normal" if self.can_start_render() else "disabled")
+        self.play_btn.configure(state="normal" if self.output_path and self.output_path.exists() else "disabled")
         if not silent:
             self.state.place_forget()
 
@@ -2770,14 +3017,14 @@ class RenderWindow:
                     self.stop_btn.configure(state="disabled")
                     self.pause_btn.configure(state="disabled", text="暂停渲染")
                     self.preview_btn.configure(state="normal")
-                    self.start_btn.configure(state="normal" if self.csv_path else "disabled")
+                    self.start_btn.configure(state="normal" if self.can_start_render() else "disabled")
                     if finished_mode == "preview":
                         self.state.place_forget()
                     else:
                         if code == 0:
                             self.progress["value"] = 100
                             self.metrics.configure(text="100.00% · HDR/视频文件已写入")
-                            self.play_btn.configure(state="normal" if self.output_path.exists() else "disabled")
+                            self.play_btn.configure(state="normal" if self.output_path and self.output_path.exists() else "disabled")
                         self.show_render_state("渲染完成" if code == 0 else f"渲染失败 · {code}",
                                                "#77e6a0" if code == 0 else "#ff6b7a")
                     continue
@@ -2921,7 +3168,8 @@ class RenderWindow:
         self.root.destroy()
 
     def run(self) -> None:
-        self.root.mainloop()
+        if not self.startup_cancelled:
+            self.root.mainloop()
 
 
 if __name__ == "__main__":

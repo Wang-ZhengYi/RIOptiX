@@ -8,13 +8,17 @@ RIOptiX 是面向暗物质大尺度结构的 Windows CUDA/OptiX 桌面渲染器�
 
 发布版用户直接运行 `RIOptiX-Setup-<version>-x64.exe`。安装器会检测 Windows 架构、NVIDIA GPU、CUDA Driver API 和真实 OptiX smoke test，并自动选择 OptiX 或 CUDA。Python、CUDA Toolkit、OptiX SDK、FFmpeg 与 VC++ 环境无需由最终用户手工配置。
 
-粒子数据体积约 7.25 GiB，不打入仓库或安装包。首次运行时在“输出与交互”中选择 `particles_L250_full_density.bin` 即可。
+粒子数据不打入仓库或安装包。每次启动会先显示会话选择器，不自动设置 CSV、粒子数据或视频保存路径；可以重新选择，也可以恢复最近 12 条历史记录。自由操作和预设路径不需要相机 CSV，只有“关键帧文件”模式要求 CSV。
+
+粒子数据支持 RIOptiX `BIN`、HDF5/H5、FIT/FITS、CSV/TSV、DAT 和 TXT。表格必须从表头识别出 X/Y/Z（兼容 `x`、`pos_x`、`position_x`、`coord_x` 等常见名称）；密度可使用 `rho`、`density`、`mass`、`weight` 或 `delta`，没有密度列时使用常数 1。无法识别 XYZ 时软件会显示错误，不会猜测列顺序。
 
 ## 双层预览与控制
 
 移动相机时使用低分辨率、低采样的实时预览，仍保留蓝白色表、alpha、透明度、连续结构平滑、辉光、高光压缩和锐化。点击“渲染预览”后才调用 OptiX/CUDA 生成像素准确的单帧；下一次移动会立即回到实时预览。
 
 鼠标使用中键旋转、Shift+中键平移、Ctrl+中键推拉和滚轮缩放。Xbox 手柄支持相对视线移动、俯仰/偏航、升降、翻滚、全屏、截图、五个位置槽、CSV 路径录制与可调 HUD；按键、死区、响应曲线、加速度、震动、全屏分辨率和预览刷新率都可在界面中设置并持久化。完整映射见 [交互控制](docs/CONTROLS.md)。
+
+粒子表结构与字段识别规则见 [粒子数据格式](docs/DATA_FORMATS.md)。
 
 ## 项目结构
 
@@ -50,4 +54,4 @@ OptiX 后端的开发构建需要通过 `OPTIX_ROOT` 指向 NVIDIA OptiX SDK；�
 
 ## 版本
 
-当前版本：`1.1.0`。版本号以根目录 `VERSION` 为唯一来源，遵循语义化版本。
+当前版本：`1.2.0`。版本号以根目录 `VERSION` 为唯一来源，遵循语义化版本。

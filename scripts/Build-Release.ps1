@@ -31,7 +31,9 @@ if (-not $SkipGuiBuild) {
     }
     $pythonDeps = Join-Path $repoRoot '.tools\python'
     if (-not (Test-Path -LiteralPath (Join-Path $pythonDeps 'PyInstaller')) -or
-        -not (Test-Path -LiteralPath (Join-Path $pythonDeps 'numpy'))) {
+        -not (Test-Path -LiteralPath (Join-Path $pythonDeps 'numpy')) -or
+        -not (Test-Path -LiteralPath (Join-Path $pythonDeps 'h5py')) -or
+        -not (Test-Path -LiteralPath (Join-Path $pythonDeps 'astropy'))) {
         throw "Build dependencies are missing. Run: & '$PythonExe' -m pip install --target '$pythonDeps' -r '$repoRoot\requirements-build.txt'"
     }
     $oldPythonPath = $env:PYTHONPATH
@@ -98,6 +100,8 @@ if (-not $SkipInstaller) {
 $hashTargets = @((Join-Path $portableRoot 'RIOptiX.exe'))
 if (-not $SkipInstaller) { $hashTargets += Join-Path $installerRoot "RIOptiX-Setup-$version-x64.exe" }
 $releaseHashes = Get-FileHash -Algorithm SHA256 $hashTargets
-$releaseHashes | ForEach-Object { "$($_.Hash) *$([IO.Path]::GetRelativePath($repoRoot, $_.Path).Replace('\','/'))" } |
-    Set-Content -LiteralPath (Join-Path $repoRoot 'dist\RELEASE_SHA256.txt') -Encoding ASCII
+$releaseHashes | ForEach-Object {
+    $relativePath = $_.Path.Substring($repoRoot.TrimEnd('\').Length).TrimStart('\').Replace('\','/')
+    "$($_.Hash) *$relativePath"
+} | Set-Content -LiteralPath (Join-Path $repoRoot 'dist\RELEASE_SHA256.txt') -Encoding ASCII
 $releaseHashes | Format-Table Path,Hash -AutoSize
