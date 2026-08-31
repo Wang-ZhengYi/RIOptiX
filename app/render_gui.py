@@ -423,10 +423,22 @@ class RenderWindow:
         self.realtime_source: Path | None = None
         self.realtime_loading = False
         self.realtime_generation = 0
+        self.realtime_last_presented_token = 0
         self.realtime_worker_active = False
         self.realtime_pending = False
-        self.realtime_results: queue.Queue[tuple[int, Image.Image]] = queue.Queue(maxsize=2)
+        self.realtime_results: queue.Queue[tuple[int, Image.Image, float, bool]] = queue.Queue(maxsize=2)
         self.realtime_timer: str | None = None
+        self.realtime_settle_timer: str | None = None
+        self.realtime_last_launch = 0.0
+        self.realtime_last_present = 0.0
+        self.realtime_frame_ms = 24.0
+        self.realtime_present_ms = 4.0
+        self.realtime_display_fps = 0.0
+        self.realtime_interactive_fps = 0.0
+        # Start inside the 30+ FPS envelope; the controller raises quality when
+        # the selected GPU/CPU and viewport have spare frame time.
+        self.realtime_quality = 0.48
+        self.realtime_interacting_until = 0.0
         self.gamepad_enabled_var = tk.BooleanVar(value=True)
         self.fullscreen_preview_var = tk.BooleanVar(value=False)
         self.gamepad_look_sensitivity_var = tk.DoubleVar(value=1.0)
@@ -1243,10 +1255,10 @@ class RenderWindow:
                                points: np.ndarray, density: np.ndarray) -> Image.Image:
         # Interaction is intentionally capped below the viewport resolution;
         # the native preview button remains the pixel-accurate quality check.
-        width_cap = max(480.0, min(1080.0, float(settings.get("preview_width_cap", 640.0))))
+        width_cap = max(256.0, min(1080.0, float(settings.get("preview_width_cap", 640.0))))
         scale = min(1.0, width_cap / max(1, width))
-        render_width = max(320, int(width * scale))
-        render_height = max(180, int(height * scale))
+        render_width = max(256, int(width * scale))
+        render_height = max(144, int(height * scale))
         aspect = render_width / max(1.0, render_height)
         cam = np.asarray(camera, dtype=np.float32)
         forward = np.asarray(target, dtype=np.float32) - cam
@@ -1266,6 +1278,13 @@ class RenderWindow:
         stride = max(1, int(round(1.0 / sample_fraction)))
         points = points[::stride]
         density = density[::stride]
+        point_budget = max(4_096, int(settings.get("point_budget", 120_000)))
+        if len(points) > point_budget:
+            # Stable striding avoids temporal sparkle while bounding the cost of
+            # every camera frame.  It is the CPU equivalent of a game-engine LOD.
+            budget_stride = max(1, math.ceil(len(points) / point_budget))
+            points = points[::budget_stride]
+            density = density[::budget_stride]
         relative = points - cam
         relative -= np.round(relative / 250.0) * 250.0
         view_z = relative @ forward
@@ -1306,7 +1325,8 @@ class RenderWindow:
         for channel in range(3):
             accum[..., channel] = np.bincount(flat, weights=mapped[:, channel] * weight,
                                                minlength=pixel_count).reshape(render_height, render_width)
-        positive = accum[accum > 0]
+        energy = np.max(accum, axis=2)
+        positive = energy[energy > 0]
         normalizer = float(np.percentile(positive, 99.5)) if positive.size else 1.0
         exposure = max(.18, float(settings["iso"]) / 78.0)
         compression = max(.35, float(settings["compression"]))
@@ -1315,23 +1335,34 @@ class RenderWindow:
         rgb = np.clip(rgb, 0.0, 1.0)
         base = Image.fromarray((rgb * 255.0).astype(np.uint8), "RGB")
         point_size = max(.2, float(settings["pointsize"]))
-        if point_size >= 1.35:
+        fast_mode = bool(settings.get("fast_mode", False))
+        if point_size >= 1.35 and not fast_mode:
             kernel = min(7, max(3, int(point_size * 1.8) | 1))
             base = base.filter(ImageFilter.MaxFilter(kernel))
         if bool(settings["continuous"]):
             base = base.filter(ImageFilter.GaussianBlur(.45 + float(settings["structsize"]) * .12))
-        luminance = np.asarray(base, dtype=np.float32).mean(axis=2) / 255.0
         threshold = float(settings["bloom_threshold"])
-        bloom_array = np.asarray(base, dtype=np.float32) * np.clip(
-            (luminance - threshold) / max(.02, 1.0 - threshold), 0.0, 1.0)[..., None]
-        bloom = Image.fromarray(np.clip(bloom_array, 0, 255).astype(np.uint8), "RGB")
         far_boost = float(settings["far_glow"]) * min(1.0, max(0.0, (distance - 60.0) / 260.0))
         radius = ((1.0 + 8.0 * float(settings["bloom_radius"]) + min(5.0, distance / 100.0)) /
                   max(.45, float(settings["glow_sharpness"]) / 5.0))
+        if fast_mode:
+            # PIL's point LUT executes in C and is much cheaper than allocating
+            # three full floating-point bloom arrays on every mouse/gamepad tick.
+            threshold_byte = max(0, min(254, int(threshold * 255.0)))
+            bloom_lut = [0 if value <= threshold_byte else
+                         min(255, round((value - threshold_byte) * 255 / max(1, 255 - threshold_byte)))
+                         for value in range(256)]
+            bloom = base.point(bloom_lut * len(base.getbands()))
+            radius *= .72
+        else:
+            luminance = np.asarray(base, dtype=np.float32).mean(axis=2) / 255.0
+            bloom_array = np.asarray(base, dtype=np.float32) * np.clip(
+                (luminance - threshold) / max(.02, 1.0 - threshold), 0.0, 1.0)[..., None]
+            bloom = Image.fromarray(np.clip(bloom_array, 0, 255).astype(np.uint8), "RGB")
         bloom = bloom.filter(ImageFilter.GaussianBlur(radius))
         bloom = ImageEnhance.Brightness(bloom).enhance(.8 + 2.6 * (float(settings["bloom_strength"]) + far_boost))
         base = ImageChops.screen(base, bloom)
-        if float(settings["sharpen"]) > .02:
+        if float(settings["sharpen"]) > .02 and not fast_mode:
             sharpened = base.filter(ImageFilter.UnsharpMask(radius=max(1, int(float(settings["sharpen_radius"]))),
                                                             percent=110, threshold=3))
             base = Image.blend(base, sharpened, min(1.0, float(settings["sharpen"])))
@@ -1365,7 +1396,8 @@ class RenderWindow:
                     overlay.ellipse((cx - 11, cy - 11, cx + 11, cy + 11), outline=(85, 215, 255, 220), width=2)
                     overlay.line((cx - 17, cy, cx + 17, cy), fill=(85, 215, 255, 150), width=1)
                     overlay.line((cx, cy - 17, cx, cy + 17), fill=(85, 215, 255, 150), width=1)
-        return base.resize((max(1, width), max(1, height)), Image.Resampling.BILINEAR)
+        upscale = Image.Resampling.NEAREST if bool(settings.get("fast_upscale", False)) else Image.Resampling.BILINEAR
+        return base.resize((max(1, width), max(1, height)), upscale)
 
     def realtime_settings(self) -> dict[str, object]:
         colors = [(float(position), self._hex_rgb_unit(color)) for position, color in sorted(self.colormap)]
@@ -1390,6 +1422,52 @@ class RenderWindow:
             "preview_width_cap": self.realtime_preview_width_cap(),
         }
 
+    @staticmethod
+    def adaptive_preview_profile(base_width_cap: int, quality: float, interactive: bool) -> dict[str, object]:
+        """Return a stable game-style LOD profile for the current interaction state."""
+        quality = max(.08, min(1.0, float(quality)))
+        if not interactive:
+            return {"preview_width_cap": int(base_width_cap), "point_budget": 120_000,
+                    "fast_mode": False, "fast_upscale": False}
+        width_ratio = .28 + .62 * quality
+        point_budget = int(7_000 + 45_000 * quality ** 1.7)
+        return {
+            "preview_width_cap": max(256, min(int(base_width_cap), int(base_width_cap * width_ratio))),
+            "point_budget": point_budget,
+            "fast_mode": True,
+            "fast_upscale": quality < .68,
+        }
+
+    def mark_preview_interaction(self) -> None:
+        """Keep low-latency LOD active while input is moving, then refine once."""
+        self.realtime_interacting_until = time.monotonic() + .18
+        if self.realtime_settle_timer:
+            self.root.after_cancel(self.realtime_settle_timer)
+        self.realtime_settle_timer = self.root.after(210, self._settle_realtime_preview)
+
+    def _settle_realtime_preview(self) -> None:
+        self.realtime_settle_timer = None
+        remaining = self.realtime_interacting_until - time.monotonic()
+        if remaining > 0:
+            self.realtime_settle_timer = self.root.after(max(1, round(remaining * 1000)),
+                                                         self._settle_realtime_preview)
+            return
+        self.request_realtime_preview(immediate=True)
+
+    def tune_realtime_quality(self, elapsed_ms: float) -> None:
+        """Adapt work to the selected refresh target without changing visual settings."""
+        total_ms = max(float(elapsed_ms), self.realtime_present_ms)
+        self.realtime_frame_ms = self.realtime_frame_ms * .82 + total_ms * .18
+        target_ms = float(self.preview_refresh_ms())
+        target_rate = 1000.0 / max(1.0, target_ms)
+        presentation_is_slow = (self.realtime_display_fps > 0 and
+                                self.realtime_display_fps < target_rate * .82)
+        if self.realtime_frame_ms > target_ms * .90 or presentation_is_slow:
+            self.realtime_quality = max(.08, self.realtime_quality * .87)
+        elif (self.realtime_frame_ms < target_ms * .60 and
+              (self.realtime_display_fps <= 0 or self.realtime_display_fps > target_rate * .94)):
+            self.realtime_quality = min(1.0, self.realtime_quality + .035)
+
     def cancel_native_preview(self) -> None:
         if self.mode != "preview":
             return
@@ -1409,10 +1487,11 @@ class RenderWindow:
         self.cancel_native_preview()
         self.ensure_realtime_data()
         self.preview_kind = "realtime"
-        self.preview_badge.configure(text="JS-LIKE · REALTIME", fg="#55d7ff")
-        if self.realtime_timer:
-            self.root.after_cancel(self.realtime_timer)
-        self.realtime_timer = self.root.after(0 if immediate else 18, self._launch_realtime_worker)
+        self.realtime_pending = True
+        if not self.realtime_worker_active and not self.realtime_timer:
+            elapsed_ms = (time.monotonic() - self.realtime_last_launch) * 1000.0
+            delay = 0 if immediate else max(0, self.preview_refresh_ms() - round(elapsed_ms))
+            self.realtime_timer = self.root.after(delay, self._launch_realtime_worker)
 
     def _launch_realtime_worker(self) -> None:
         self.realtime_timer = None
@@ -1422,14 +1501,20 @@ class RenderWindow:
         points, density = self.realtime_points, self.realtime_density
         if points is None or density is None:
             return
+        self.realtime_pending = False
         self.realtime_generation += 1
         token = self.realtime_generation
         width, height = max(320, self.preview.winfo_width()), max(180, self.preview.winfo_height())
         camera, target = self.camera_values()
         settings = self.realtime_settings()
+        interactive = time.monotonic() < self.realtime_interacting_until
+        settings.update(self.adaptive_preview_profile(int(settings["preview_width_cap"]),
+                                                      self.realtime_quality, interactive))
         self.realtime_worker_active = True
+        self.realtime_last_launch = time.monotonic()
 
         def render() -> None:
+            started = time.perf_counter()
             try:
                 image = self._render_realtime_frame(width, height, camera, target, settings, points, density)
                 while self.realtime_results.full():
@@ -1437,7 +1522,7 @@ class RenderWindow:
                         self.realtime_results.get_nowait()
                     except queue.Empty:
                         break
-                self.realtime_results.put((token, image))
+                self.realtime_results.put((token, image, (time.perf_counter() - started) * 1000.0, interactive))
             finally:
                 self.realtime_worker_active = False
 
@@ -1449,6 +1534,7 @@ class RenderWindow:
         self.drag_mode, self.drag_origin = mode, (event.x, event.y)
         self.drag_camera, self.drag_target = self.camera_values()
         self.preview.focus_set()
+        self.mark_preview_interaction()
         self.request_realtime_preview(immediate=True)
 
     def begin_blender_drag(self, event) -> None:
@@ -1459,6 +1545,7 @@ class RenderWindow:
     def interactive_camera_changed(self) -> None:
         self.camera_override = True
         self.record_camera_sample()
+        self.mark_preview_interaction()
         self.request_realtime_preview()
 
     def drag_camera_view(self, event) -> None:
@@ -1594,7 +1681,7 @@ class RenderWindow:
     def poll_gamepad(self) -> None:
         if self.closing:
             return
-        delay = 16
+        delay = min(16, self.preview_refresh_ms())
         if not self.gamepad_enabled_var.get() or self.gamepad_dll is None:
             if hasattr(self, "gamepad_status"):
                 self.gamepad_status.configure(text="XINPUT · 已关闭" if self.gamepad_dll else "XINPUT · 不可用")
@@ -2002,10 +2089,13 @@ class RenderWindow:
     def advance_timeline(self) -> None:
         if not self.timeline_playing or self.closing: return
         low, high = self.timeline_slider.low, self.timeline_slider.high
-        value = float(self.frame_var.get()) + max(1.0, (high-low)/120.0)
+        refresh_rate = max(30, min(120, int(self.preview_refresh_rate_var.get())))
+        duration_seconds = self.video_duration_seconds(False) or self.csv_duration_seconds or 30.0
+        value = float(self.frame_var.get()) + max(1.0, (high-low)/(duration_seconds*refresh_rate))
         if value >= high: value=low
-        self.frame_var.set(int(round(value))); self.camera_override=False; self.read_current_camera(False); self.schedule_preview()
-        self.timeline_timer = self.root.after(500, self.advance_timeline)
+        self.frame_var.set(int(round(value))); self.camera_override=False; self.read_current_camera(False)
+        self.mark_preview_interaction(); self.schedule_preview()
+        self.timeline_timer = self.root.after(self.preview_refresh_ms(), self.advance_timeline)
 
     @staticmethod
     def _hex_rgb(value: str) -> tuple[int, int, int]:
@@ -3097,17 +3187,42 @@ class RenderWindow:
                     self.append(line)
         except queue.Empty:
             pass
+        latest_realtime = None
         try:
             while True:
-                token, image = self.realtime_results.get_nowait()
-                if token == self.realtime_generation and self.preview_kind == "realtime":
-                    self.preview_source = image
-                    self.draw_preview_image()
+                latest_realtime = self.realtime_results.get_nowait()
         except queue.Empty:
             pass
+        if latest_realtime is not None and self.preview_kind == "realtime":
+            token, image, elapsed_ms, interactive = latest_realtime
+            if token > self.realtime_last_presented_token:
+                self.realtime_last_presented_token = token
+                presented = time.monotonic()
+                if self.realtime_last_present:
+                    instant_fps = min(1000.0 / max(1, self.preview_refresh_ms()),
+                                      1.0 / max(1e-4, presented - self.realtime_last_present))
+                    self.realtime_display_fps = (instant_fps if self.realtime_display_fps <= 0 else
+                                                 self.realtime_display_fps * .78 + instant_fps * .22)
+                self.realtime_last_present = presented
+                self.preview_source = image
+                display_started = time.perf_counter()
+                self.draw_preview_image()
+                self.realtime_present_ms = (self.realtime_present_ms * .80 +
+                                            (time.perf_counter() - display_started) * 1000.0 * .20)
+                if interactive:
+                    self.realtime_interactive_fps = self.realtime_display_fps
+                    self.tune_realtime_quality(elapsed_ms)
+                label = "DYNAMIC" if interactive else "REFINED"
+                fps = self.realtime_display_fps or (1000.0 / max(1.0, elapsed_ms))
+                self.preview_badge.configure(
+                    text=f"REALTIME · {fps:4.0f} FPS · {label} {self.realtime_quality * 100:.0f}%",
+                    fg="#55d7ff" if fps >= 30 else "#ffb13b",
+                )
         if self.realtime_pending and not self.realtime_worker_active and self.mode != "render":
-            self.realtime_pending = False
-            self._launch_realtime_worker()
+            if not self.realtime_timer:
+                elapsed_ms = (time.monotonic() - self.realtime_last_launch) * 1000.0
+                delay = max(0, self.preview_refresh_ms() - round(elapsed_ms))
+                self.realtime_timer = self.root.after(delay, self._launch_realtime_worker)
         if (self.mode == "render" and self.render_stage == "gpu" and self.render_total
                 and self.seconds_per_frame and not self.paused):
             estimate = self.render_completed + min(self.render_chunk_size * .95,
@@ -3118,7 +3233,9 @@ class RenderWindow:
             self.metrics.configure(text=f"GPU 渲染  {percent:6.2f}% · 帧约 {int(estimate)} / {self.render_total} · 剩余 {duration(eta)}")
         self.refresh_preview()
         if not self.closing:
-            self.root.after(self.preview_refresh_ms(), self.poll)
+            # Sample completed workers more often than the presentation target;
+            # otherwise an 8 ms render can wait another full 8 ms before display.
+            self.root.after(min(8, self.preview_refresh_ms()), self.poll)
 
     def refresh_preview(self) -> None:
         try:
@@ -3149,7 +3266,11 @@ class RenderWindow:
         source_width, source_height = self.preview_source.size
         # Width is authoritative: the picture always touches both side edges.
         target_height = max(1, round(source_height * width / source_width))
-        rendered = self.preview_source.resize((width, target_height), Image.Resampling.LANCZOS)
+        if (source_width, source_height) == (width, target_height):
+            rendered = self.preview_source
+        else:
+            resampling = Image.Resampling.BILINEAR if self.preview_kind == "realtime" else Image.Resampling.LANCZOS
+            rendered = self.preview_source.resize((width, target_height), resampling)
         self.photo = ImageTk.PhotoImage(rendered)
         self.preview.delete("rendered")
         self.preview.delete("placeholder")
@@ -3158,6 +3279,12 @@ class RenderWindow:
         self.draw_gamepad_overlay()
 
     def close(self) -> None:
+        for timer in (self.realtime_timer, self.realtime_settle_timer, self.preview_resize_timer):
+            if timer:
+                try:
+                    self.root.after_cancel(timer)
+                except tk.TclError:
+                    pass
         if self.controller_save_timer:
             self.root.after_cancel(self.controller_save_timer)
         self.save_controller_config()

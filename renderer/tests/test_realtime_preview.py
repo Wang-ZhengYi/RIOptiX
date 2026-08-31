@@ -42,4 +42,11 @@ assert 0.98 <= (diagonal_x ** 2 + diagonal_y ** 2) ** .5 <= 1.0
 assert RenderWindow.gamepad_stick(3000, 3000, .20, 1.45) == (0.0, 0.0)
 assert RenderWindow.trigger_value(10, .10) == 0.0
 assert RenderWindow._hex_rgb_unit("#ffffff") == (1.0, 1.0, 1.0)
+dynamic = RenderWindow.adaptive_preview_profile(760, .55, True)
+refined = RenderWindow.adaptive_preview_profile(760, .55, False)
+fastest = RenderWindow.adaptive_preview_profile(760, .08, True)
+assert dynamic["fast_mode"] and dynamic["preview_width_cap"] < 760
+assert 8_000 <= dynamic["point_budget"] < refined["point_budget"]
+assert refined["preview_width_cap"] == 760 and not refined["fast_mode"]
+assert fastest["preview_width_cap"] < dynamic["preview_width_cap"]
 print("realtime preview OK", image.size, int(pixels.max()), round(float(pixels.mean()), 3))

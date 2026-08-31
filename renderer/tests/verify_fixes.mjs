@@ -50,6 +50,9 @@ assert(guiSource.includes("render_color_anchors") && guiSource.includes("add_col
 assert(guiSource.includes("generate_mode_csv") && guiSource.includes('"预设路径"') && guiSource.includes('"自由操作"'), "desktop path modes are missing");
 assert(guiSource.includes("capture_camera_keyframe"), "interactive camera keyframe capture is missing");
 assert(guiSource.includes("_render_realtime_frame") && guiSource.includes("request_realtime_preview"), "lightweight realtime preview is missing");
+assert(guiSource.includes("adaptive_preview_profile") && guiSource.includes("tune_realtime_quality"), "game-style dynamic resolution is missing");
+assert(guiSource.includes('"point_budget"') && guiSource.includes('"fast_upscale"'), "interactive particle/resolution LOD is missing");
+assert(guiSource.includes("REALTIME ·") && guiSource.includes("DYNAMIC"), "realtime FPS and dynamic-quality status are missing");
 assert(guiSource.includes("begin_blender_drag") && guiSource.includes('mode = "pan"') && guiSource.includes('else "dolly"'), "Blender-style viewport navigation is missing");
 assert(guiSource.includes("XInputGetState") && guiSource.includes("apply_gamepad_camera"), "Xbox XInput navigation is missing");
 assert(guiSource.includes("gamepad_stick") && guiSource.includes("gamepad_response_curve_var") && guiSource.includes("gamepad_look_sensitivity_var") && guiSource.includes("gamepad_move_sensitivity_var"), "radial analog sensitivity control is missing");
