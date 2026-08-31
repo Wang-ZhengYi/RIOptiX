@@ -53,6 +53,10 @@ assert(guiSource.includes("_render_realtime_frame") && guiSource.includes("reque
 assert(guiSource.includes("adaptive_preview_profile") && guiSource.includes("tune_realtime_quality"), "game-style dynamic resolution is missing");
 assert(guiSource.includes('"point_budget"') && guiSource.includes('"fast_upscale"'), "interactive particle/resolution LOD is missing");
 assert(guiSource.includes("REALTIME ·") && guiSource.includes("DYNAMIC"), "realtime FPS and dynamic-quality status are missing");
+assert(guiSource.includes('slider(display, "ISO"') && guiSource.includes('dynamic_key="iso"'), "ISO is not exposed as the current GUI-controlled value");
+assert(guiSource.includes('("可视距离", self.view_var') && guiSource.includes('dynamic_key="viewrange"'), "view distance is missing from the panel or controller HUD");
+assert(guiSource.includes('legacy_iso_fields') && !guiSource.includes('"iso_max": self.iso_var.get()'), "legacy ISO ceiling still overrides current ISO");
+assert(guiSource.includes('radius *= .42') && guiSource.includes('"fast_upscale": True'), "motion preview sharpness optimization is missing");
 assert(guiSource.includes("begin_blender_drag") && guiSource.includes('mode = "pan"') && guiSource.includes('else "dolly"'), "Blender-style viewport navigation is missing");
 assert(guiSource.includes("XInputGetState") && guiSource.includes("apply_gamepad_camera"), "Xbox XInput navigation is missing");
 assert(guiSource.includes("gamepad_stick") && guiSource.includes("gamepad_response_curve_var") && guiSource.includes("gamepad_look_sensitivity_var") && guiSource.includes("gamepad_move_sensitivity_var"), "radial analog sensitivity control is missing");

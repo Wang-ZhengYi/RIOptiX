@@ -105,7 +105,7 @@ ZH_EN = {
     "显示参数  /  DISPLAY": "DISPLAY", "渲染模式": "Render mode", "网页一致": "Web parity",
     "结构点大小": "Structure size", "光斑锐度": "Glow sharpness", "远景辉光增强": "Far glow boost",
     "采样率": "Sampling", "点大小": "Point size", "暗化尺度": "Dark scale", "亮度下限": "Brightness floor",
-    "不透明度": "Opacity", "路径视距下限": "Path view range", "曝光 ISO 上限": "Exposure ISO cap",
+    "不透明度": "Opacity", "可视距离": "View distance", "ISO": "ISO",
     "δ 透明阈值": "δ alpha cutoff", "颜色低百分位": "Color low percentile", "颜色高百分位": "Color high percentile",
     "alpha 曲线": "Alpha curve", "拖动橙色控制点": "Drag orange control points", "辉光强度": "Bloom strength",
     "辉光半径": "Bloom radius", "辉光阈值": "Bloom threshold", "高光压缩": "Highlight compression",
@@ -819,8 +819,8 @@ class RenderWindow:
         slider(display, "暗化尺度", self.dark_var, 10, 2500, 10, dynamic_key="dark")
         slider(display, "亮度下限", self.floor_var, 0, 1, .01, dynamic_key="floor")
         slider(display, "不透明度", self.opacity_var, .05, 1, .01, dynamic_key="opacity")
-        slider(display, "路径视距下限", self.view_var, 100, 5000, 50, dynamic_key="viewrange")
-        slider(display, "曝光 ISO 上限", self.iso_var, 1, 120, 1)
+        slider(display, "可视距离", self.view_var, 100, 5000, 50, dynamic_key="viewrange")
+        slider(display, "ISO", self.iso_var, 1, 120, 1, dynamic_key="iso")
         slider(display, "δ 透明阈值", self.delta_var, -.95, 2, .05)
         slider(display, "颜色低百分位", self.color_low_var, 0, 40, .5)
         slider(display, "颜色高百分位", self.color_high_var, 60, 100, .01)
@@ -1046,6 +1046,7 @@ class RenderWindow:
             ("ptsize", self.point_var), ("structsize", self.struct_var),
             ("dark", self.dark_var), ("floor", self.floor_var),
             ("opacity", self.opacity_var), ("viewrange", self.view_var),
+            ("iso", self.iso_var),
             ("glowsharp", self.glow_sharpness_var), ("farglow", self.far_glow_var),
             ("bloomstrength", self.bloom_strength_var), ("bloomradius", self.bloom_radius_var),
             ("bloomthreshold", self.bloom_threshold_var),
@@ -1108,14 +1109,18 @@ class RenderWindow:
                 ("delta_cutoff",self.delta_var),("colorlow",self.color_low_var),("colorhigh",self.color_high_var),
                 ("alphax1",self.alpha_x1_var),("alphay0",self.alpha_y0_var),("alphay1",self.alpha_y1_var),
                 ("alphax2",self.alpha_x2_var),("alphay2",self.alpha_y2_var),("alphay3",self.alpha_y3_var),
-                ("iso_max",self.iso_var),
             )
             for key,variable in visual_mapping:
                 if first.get(key) not in (None,""): variable.set(float(first[key]))
             self.loaded_dynamic_values={}
             for key,variable in self.dynamic_visual_variables():
-                if first.get(key) not in (None,""):
-                    value=float(first[key]);variable.set(value);self.loaded_dynamic_values[key]=value
+                raw = first.get(key)
+                if key == "iso" and raw in (None, ""):
+                    # Read old presets once, but expose the value as the current
+                    # ISO from now on instead of retaining ceiling semantics.
+                    raw = first.get("iso_max") or first.get("isomax")
+                if raw not in (None,""):
+                    value=float(raw);variable.set(value);self.loaded_dynamic_values[key]=value
             self.dynamic_visual_overrides.clear()
             if first.get("mode") not in (None,""):
                 self.mode_var.set(self.localized_option("连续结构" if float(first["mode"])>=.5 else "离散粒子"))
@@ -1340,7 +1345,10 @@ class RenderWindow:
             kernel = min(7, max(3, int(point_size * 1.8) | 1))
             base = base.filter(ImageFilter.MaxFilter(kernel))
         if bool(settings["continuous"]):
-            base = base.filter(ImageFilter.GaussianBlur(.45 + float(settings["structsize"]) * .12))
+            structure_blur = (.10 + float(settings["structsize"]) * .025 if fast_mode else
+                              .45 + float(settings["structsize"]) * .12)
+            if structure_blur >= .18:
+                base = base.filter(ImageFilter.GaussianBlur(structure_blur))
         threshold = float(settings["bloom_threshold"])
         far_boost = float(settings["far_glow"]) * min(1.0, max(0.0, (distance - 60.0) / 260.0))
         radius = ((1.0 + 8.0 * float(settings["bloom_radius"]) + min(5.0, distance / 100.0)) /
@@ -1353,7 +1361,9 @@ class RenderWindow:
                          min(255, round((value - threshold_byte) * 255 / max(1, 255 - threshold_byte)))
                          for value in range(256)]
             bloom = base.point(bloom_lut * len(base.getbands()))
-            radius *= .72
+            # Keep motion preview crisp: retain a restrained halo without
+            # spreading highlights across nearby filament detail.
+            radius *= .42
         else:
             luminance = np.asarray(base, dtype=np.float32).mean(axis=2) / 255.0
             bloom_array = np.asarray(base, dtype=np.float32) * np.clip(
@@ -1435,7 +1445,7 @@ class RenderWindow:
             "preview_width_cap": max(256, min(int(base_width_cap), int(base_width_cap * width_ratio))),
             "point_budget": point_budget,
             "fast_mode": True,
-            "fast_upscale": quality < .68,
+            "fast_upscale": True,
         }
 
     def mark_preview_interaction(self) -> None:
@@ -1773,7 +1783,8 @@ class RenderWindow:
         return [
             ("渲染后端", self.backend_var, ("optix", "cuda")),
             ("渲染模式", self.mode_var, (self.localized_option("连续结构"), self.localized_option("离散粒子"))),
-            ("曝光 ISO", self.iso_var, (20.0, 120.0, 5.0)),
+            ("ISO", self.iso_var, (1.0, 120.0, 1.0)),
+            ("可视距离", self.view_var, (100.0, 5000.0, 50.0)),
             ("不透明度", self.opacity_var, (.01, 1.0, .02)),
             ("辉光强度", self.bloom_strength_var, (0.0, 2.0, .05)),
             ("辉光半径", self.bloom_radius_var, (0.0, 2.0, .05)),
@@ -1818,6 +1829,10 @@ class RenderWindow:
                 low, high, step = specification
                 direction = -1 if pressed & XINPUT_DPAD_LEFT else 1
                 variable.set(max(low, min(high, float(variable.get()) + direction * step)))
+                dynamic_key = next((key for key, candidate in self.dynamic_visual_variables()
+                                    if candidate is variable), None)
+                if dynamic_key:
+                    self.dynamic_visual_overrides.add(dynamic_key)
                 self.request_realtime_preview()
             elif not is_numeric and pressed & self.binding_code("snapshot"):
                 self.gamepad_hud_editing = True
@@ -1942,23 +1957,24 @@ class RenderWindow:
             panel_width = min(410, max(320, width // 3))
             left, top, right = width - panel_width - 24, 70, width - 24
             items = self.hud_items()
-            bottom = min(height - 35, top + 54 + len(items) * 34)
+            row_height = max(22, min(34, (height - top - 88) // max(1, len(items))))
+            bottom = min(height - 24, top + 54 + len(items) * row_height)
             self.preview.create_rectangle(left, top, right, bottom, fill="#07101a", outline="#2d526f",
                                           width=2, stipple="gray75", tags="controller_overlay")
             self.preview.create_text(left + 18, top + 18, anchor="nw", text="RIOptiX  ·  HUD",
                                      fill="#ffad33", font=("Consolas", 13, "bold"), tags="controller_overlay")
             for index, (label, variable, _spec) in enumerate(items):
-                y = top + 58 + index * 34
+                y = top + 58 + index * row_height
                 if index == self.gamepad_hud_index:
-                    self.preview.create_rectangle(left + 10, y - 6, right - 10, y + 24, fill="#153048",
+                    self.preview.create_rectangle(left + 10, y - 5, right - 10, y + row_height - 8, fill="#153048",
                                                   outline="#55d7ff", tags="controller_overlay")
                 value = variable.get()
                 if isinstance(value, float): value = f"{value:.2f}".rstrip("0").rstrip(".")
                 marker = "  ◀ EDIT ▶" if index == self.gamepad_hud_index and self.gamepad_hud_editing else ""
-                self.preview.create_text(left + 20, y + 9, anchor="w", text=label, fill="#9ab3ce",
-                                         font=("Microsoft YaHei UI", 10), tags="controller_overlay")
+                self.preview.create_text(left + 20, y + 9, anchor="w", text=self.translate_text(label), fill="#9ab3ce",
+                                         font=("Microsoft YaHei UI", 9 if row_height < 30 else 10), tags="controller_overlay")
                 self.preview.create_text(right - 20, y + 9, anchor="e", text=f"{value}{marker}", fill="#ffb13b",
-                                         font=("Consolas", 10), tags="controller_overlay")
+                                         font=("Consolas", 9 if row_height < 30 else 10), tags="controller_overlay")
         elif self.position_menu_open:
             left, top, right = max(30, width // 2 - 260), max(60, height // 2 - 150), min(width - 30, width // 2 + 260)
             bottom = top + 95 + max(1, len(self.saved_positions)) * 42
@@ -2571,7 +2587,7 @@ class RenderWindow:
                 "webparity": 1 if self.web_parity_var.get() else 0,
                 "mode": "1" if self.canonical_option(self.mode_var.get()) == "连续结构" else "0",
                 "sample": self.sample_var.get(),
-                "iso_max": self.iso_var.get(), "delta_cutoff": self.delta_var.get(),
+                "delta_cutoff": self.delta_var.get(),
                 "colorlow": min(self.color_low_var.get(), self.color_high_var.get() - .01),
                 "colorhigh": max(self.color_high_var.get(), self.color_low_var.get() + .01),
                 "alphax1": self.alpha_x1_var.get(), "alphay0": self.alpha_y0_var.get(),
@@ -2588,6 +2604,9 @@ class RenderWindow:
                 "tilez": odd_tile(self.tile_z_var.get()),
                 "dur": self.video_duration_seconds(False) or self.csv_duration_seconds,
             }
+            legacy_iso_fields = [field for field in fields
+                                 if re.sub(r"[_\s-]", "", field.lower()) == "isomax"]
+            fields = [field for field in fields if field not in legacy_iso_fields]
             for field in overrides:
                 if field not in fields:
                     fields.append(field)
@@ -2618,16 +2637,16 @@ class RenderWindow:
                         row["structsize"] = str(self.struct_var.get() * zoom_detail)
                     if opacity_changed or row.get("opacity") in (None,""):
                         row["opacity"] = str(self.opacity_var.get() * zoom_detail * near_suppress)
-                    if view_changed or row.get("viewrange") in (None,""):
+                    if view_changed:
+                        # Once adjusted in the panel or HUD this is the actual
+                        # visibility distance, not an automatic lower bound.
+                        row["viewrange"] = str(self.view_var.get())
+                    elif row.get("viewrange") in (None,""):
                         row["viewrange"] = str(max(self.view_var.get(), distance + 450.0))
                 except (KeyError, TypeError, ValueError):
                     if struct_changed or row.get("structsize") in (None,""): row["structsize"] = str(self.struct_var.get())
                     if opacity_changed or row.get("opacity") in (None,""): row["opacity"] = str(self.opacity_var.get())
                     if view_changed or row.get("viewrange") in (None,""): row["viewrange"] = str(self.view_var.get())
-                try:
-                    row["iso"] = str(min(float(row.get("iso") or self.iso_var.get()), self.iso_var.get()))
-                except ValueError:
-                    row["iso"] = str(self.iso_var.get())
                 rows.append(row)
         with EFFECTIVE_CSV.open("w", encoding="utf-8", newline="") as target:
             writer = csv.DictWriter(target, fieldnames=fields, extrasaction="ignore", lineterminator="\n")
