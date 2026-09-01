@@ -189,10 +189,11 @@ void applyKeyframe(const Keyframes& kf, double f, CameraState& cam, RenderParams
     // fov / focal (fov wins)
     if (const auto* c = get("fov")) cam.hFov = (float)catmullRom(*c, f);
     else if (const auto* c = get("focal")) cam.hFov = (float)focalToHFov(catmullRom(*c, f));
-    // Optional iso_max makes the exposure ceiling part of the CSV preset.
+    // ISO is the current exposure value.  iso_max remains a legacy direct-CSV
+    // compatibility column; GUI-generated scripts omit it and allow ISO 400.
     if (const auto* c = get("iso")) {
         const auto* maxColumn = get("isomax");
-        const float maxIso = maxColumn ? (float)catmullRom(*maxColumn, f) : 120.f;
+        const float maxIso = maxColumn ? (float)catmullRom(*maxColumn, f) : 400.f;
         cam.exposure = std::clamp((float)catmullRom(*c, f), 0.f, std::max(0.f, maxIso)) / 100.f;
     }
     // cheap panel uniforms

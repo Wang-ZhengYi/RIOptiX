@@ -49,7 +49,15 @@ else:
         Path.home() / "Documents" / "RIOptiX" / "particles_L250_full_density.bin",
     )
 DATA = next((path for path in FULL_DATA_CANDIDATES if path.exists()), FULL_DATA_CANDIDATES[0])
-DEFAULT_OUTPUT = Path.home() / "Videos" / "RIOptiX" / "rioptix_render.mp4"
+DEFAULT_OUTPUT_DIR = Path.home() / "Videos" / "RIOptiX_videos"
+
+
+def default_output_path() -> Path:
+    """Create the per-launch, minute-stamped default requested by the UI."""
+    return DEFAULT_OUTPUT_DIR / f"{time.strftime('%Y_%m_%d_%H_%M')}.mp4"
+
+
+DEFAULT_OUTPUT = default_output_path()
 WORK = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "RIOptiX"
 HARDWARE_CONFIG = WORK / "hardware.json"
 LANGUAGE_CONFIG = WORK / "ui_language.txt"
@@ -115,7 +123,7 @@ ZH_EN = {
     "路径参数（高级）  /  PATH": "PATH (ADVANCED)", "起始半径": "Start radius", "中段半径": "Mid radius",
     "上帝半径": "God-view radius", "螺旋圈数": "Orbit turns", "起始相位°": "Start phase °",
     "输出与交互  /  OUTPUT": "OUTPUT & INTERACTION", "路径模式": "Path mode", "关键帧 CSV": "Keyframe CSV",
-    "打开会话 / 历史记录…": "Open session / history…", "启动时不自动载入任何路径": "No paths are loaded automatically",
+    "打开会话 / 历史记录…": "Open session / history…", "启动仅选择数据 · CSV/视频可选": "Startup selects data only · CSV/video optional",
     "粒子数据": "Particle data", "视频保存": "Video output", "选择…": "Browse…", "渲染后端": "Render backend",
     "动态范围": "Dynamic range", "H.264 直放 · HDR 需 HEVC": "H.264 compatible · HDR requires HEVC",
     "自动预览": "Auto preview", "视频时长": "Duration", "导出当前帧…": "Export current frame…",
@@ -435,9 +443,9 @@ class RenderWindow:
         self.realtime_present_ms = 4.0
         self.realtime_display_fps = 0.0
         self.realtime_interactive_fps = 0.0
-        # Start inside the 30+ FPS envelope; the controller raises quality when
-        # the selected GPU/CPU and viewport have spare frame time.
-        self.realtime_quality = 0.48
+        # Camera motion keeps the same resolution and particle budget as the
+        # settled realtime image.  Only motion-blur-heavy post effects change.
+        self.realtime_quality = 1.0
         self.realtime_interacting_until = 0.0
         self.gamepad_enabled_var = tk.BooleanVar(value=True)
         self.fullscreen_preview_var = tk.BooleanVar(value=False)
@@ -646,7 +654,8 @@ class RenderWindow:
                   foreground=[("active", cyan), ("disabled", dim)])
         style.configure("TEntry", fieldbackground="#07101a", foreground=text_fg, bordercolor="#20344a", insertcolor=cyan)
 
-        self.csv_var = tk.StringVar(value=""); self.data_var = tk.StringVar(value=""); self.output_var = tk.StringVar(value="")
+        self.csv_var = tk.StringVar(value=""); self.data_var = tk.StringVar(value="")
+        self.output_var = tk.StringVar(value=str(DEFAULT_OUTPUT))
         app = tk.Frame(self.root, bg=bg); app.pack(fill="both", expand=True)
         self.app_shell = app
         left = tk.Frame(app, bg=stage_bg, highlightbackground=line, highlightthickness=1); left.pack(side="left", fill="both", expand=True)
@@ -820,7 +829,7 @@ class RenderWindow:
         slider(display, "亮度下限", self.floor_var, 0, 1, .01, dynamic_key="floor")
         slider(display, "不透明度", self.opacity_var, .05, 1, .01, dynamic_key="opacity")
         slider(display, "可视距离", self.view_var, 100, 5000, 50, dynamic_key="viewrange")
-        slider(display, "ISO", self.iso_var, 1, 120, 1, dynamic_key="iso")
+        slider(display, "ISO", self.iso_var, 1, 400, 1, dynamic_key="iso")
         slider(display, "δ 透明阈值", self.delta_var, -.95, 2, .05)
         slider(display, "颜色低百分位", self.color_low_var, 0, 40, .5)
         slider(display, "颜色高百分位", self.color_high_var, 60, 100, .01)
@@ -883,7 +892,7 @@ class RenderWindow:
         output = section("输出与交互  /  OUTPUT")
         session_row = tk.Frame(output, bg=card); session_row.pack(fill="x", pady=(0, 6))
         ttk.Button(session_row, text="打开会话 / 历史记录…", command=self.show_session_picker).pack(side="left")
-        tk.Label(session_row, text="启动时不自动载入任何路径", fg=dim, bg=card).pack(side="left", padx=8)
+        tk.Label(session_row, text="启动仅选择数据 · CSV/视频可选", fg=dim, bg=card).pack(side="left", padx=8)
         workflow_row = tk.Frame(output, bg=card); workflow_row.pack(fill="x", pady=(0, 6))
         tk.Label(workflow_row, text="路径模式", width=11, anchor="w", fg="#8192b0", bg=card).pack(side="left")
         self.workflow_box = ttk.Combobox(workflow_row, textvariable=self.record_mode_var,
@@ -1341,11 +1350,12 @@ class RenderWindow:
         base = Image.fromarray((rgb * 255.0).astype(np.uint8), "RGB")
         point_size = max(.2, float(settings["pointsize"]))
         fast_mode = bool(settings.get("fast_mode", False))
+        motion_mode = bool(settings.get("motion_mode", False))
         if point_size >= 1.35 and not fast_mode:
             kernel = min(7, max(3, int(point_size * 1.8) | 1))
             base = base.filter(ImageFilter.MaxFilter(kernel))
         if bool(settings["continuous"]):
-            structure_blur = (.10 + float(settings["structsize"]) * .025 if fast_mode else
+            structure_blur = (.10 + float(settings["structsize"]) * .025 if motion_mode else
                               .45 + float(settings["structsize"]) * .12)
             if structure_blur >= .18:
                 base = base.filter(ImageFilter.GaussianBlur(structure_blur))
@@ -1353,6 +1363,10 @@ class RenderWindow:
         far_boost = float(settings["far_glow"]) * min(1.0, max(0.0, (distance - 60.0) / 260.0))
         radius = ((1.0 + 8.0 * float(settings["bloom_radius"]) + min(5.0, distance / 100.0)) /
                   max(.45, float(settings["glow_sharpness"]) / 5.0))
+        if motion_mode:
+            # Preserve the full bloom calculation while reducing only its
+            # spatial spread during camera motion.
+            radius *= .42
         if fast_mode:
             # PIL's point LUT executes in C and is much cheaper than allocating
             # three full floating-point bloom arrays on every mouse/gamepad tick.
@@ -1361,9 +1375,6 @@ class RenderWindow:
                          min(255, round((value - threshold_byte) * 255 / max(1, 255 - threshold_byte)))
                          for value in range(256)]
             bloom = base.point(bloom_lut * len(base.getbands()))
-            # Keep motion preview crisp: retain a restrained halo without
-            # spreading highlights across nearby filament detail.
-            radius *= .42
         else:
             luminance = np.asarray(base, dtype=np.float32).mean(axis=2) / 255.0
             bloom_array = np.asarray(base, dtype=np.float32) * np.clip(
@@ -1434,18 +1445,16 @@ class RenderWindow:
 
     @staticmethod
     def adaptive_preview_profile(base_width_cap: int, quality: float, interactive: bool) -> dict[str, object]:
-        """Return a stable game-style LOD profile for the current interaction state."""
-        quality = max(.08, min(1.0, float(quality)))
-        if not interactive:
-            return {"preview_width_cap": int(base_width_cap), "point_budget": 120_000,
-                    "fast_mode": False, "fast_upscale": False}
-        width_ratio = .28 + .62 * quality
-        point_budget = int(7_000 + 45_000 * quality ** 1.7)
+        """Keep full realtime resolution/particles during camera motion."""
+        _ = quality
         return {
-            "preview_width_cap": max(256, min(int(base_width_cap), int(base_width_cap * width_ratio))),
-            "point_budget": point_budget,
-            "fast_mode": True,
-            "fast_upscale": True,
+            "preview_width_cap": int(base_width_cap),
+            "point_budget": 120_000,
+            # Motion mode only restrains blur; it does not switch to the cheap
+            # effect path or reduce any geometry/image quality setting.
+            "fast_mode": False,
+            "motion_mode": bool(interactive),
+            "fast_upscale": False,
         }
 
     def mark_preview_interaction(self) -> None:
@@ -1783,7 +1792,7 @@ class RenderWindow:
         return [
             ("渲染后端", self.backend_var, ("optix", "cuda")),
             ("渲染模式", self.mode_var, (self.localized_option("连续结构"), self.localized_option("离散粒子"))),
-            ("ISO", self.iso_var, (1.0, 120.0, 1.0)),
+            ("ISO", self.iso_var, (1.0, 400.0, 1.0)),
             ("可视距离", self.view_var, (100.0, 5000.0, 50.0)),
             ("不透明度", self.opacity_var, (.01, 1.0, .02)),
             ("辉光强度", self.bloom_strength_var, (0.0, 2.0, .05)),
@@ -2279,7 +2288,91 @@ class RenderWindow:
             self.play_btn.configure(state="normal" if self.output_path and self.output_path.exists() else "disabled")
             self.request_realtime_preview(immediate=True)
 
+    def show_startup_data_picker(self) -> bool:
+        """Startup asks only for particle data; CSV/output remain optional later."""
+        dialog = tk.Toplevel(self.root)
+        dialog.title("RIOptiX · 选择粒子数据")
+        dialog.geometry("760x300")
+        dialog.resizable(False, False)
+        dialog.configure(bg="#07101a")
+        dialog.transient(self.root)
+        dialog.grab_set(); dialog.lift(); dialog.focus_force()
+        selected = {"ok": False}
+
+        recent_data: list[str] = []
+        for item in self.load_session_history():
+            value = str(item.get("data", "")).strip()
+            if value and value not in recent_data:
+                recent_data.append(value)
+        recent_labels = [f"{Path(value).name}  ·  {value}" for value in recent_data]
+        recent_var = tk.StringVar(value="")
+        data_var = tk.StringVar(value="")
+
+        card = tk.Frame(dialog, bg="#0d1622", highlightbackground="#263951", highlightthickness=1)
+        card.pack(fill="both", expand=True, padx=22, pady=22)
+        tk.Label(card, text="选择粒子数据", bg="#0d1622", fg="#dce9f7",
+                 font=("Microsoft YaHei UI", 17, "bold")).pack(anchor="w", padx=20, pady=(17, 2))
+        tk.Label(card, text="启动时只需要数据文件；进入主界面后仍可选择 CSV 和视频路径。",
+                 bg="#0d1622", fg="#7187a4", font=("Microsoft YaHei UI", 9)).pack(
+                     anchor="w", padx=20, pady=(0, 13))
+
+        form = tk.Frame(card, bg="#0d1622"); form.pack(fill="x", padx=20)
+        if recent_labels:
+            recent_row = tk.Frame(form, bg="#0d1622"); recent_row.pack(fill="x", pady=4)
+            tk.Label(recent_row, text="最近数据", width=11, anchor="w", bg="#0d1622",
+                     fg="#8192b0").pack(side="left")
+            recent_box = ttk.Combobox(recent_row, textvariable=recent_var, values=recent_labels,
+                                      state="readonly", width=66)
+            recent_box.pack(side="left", fill="x", expand=True)
+            recent_box.bind("<<ComboboxSelected>>", lambda _event: data_var.set(
+                recent_data[recent_labels.index(recent_var.get())]))
+
+        data_row = tk.Frame(form, bg="#0d1622"); data_row.pack(fill="x", pady=4)
+        tk.Label(data_row, text="粒子数据", width=11, anchor="w", bg="#0d1622",
+                 fg="#8192b0").pack(side="left")
+        ttk.Entry(data_row, textvariable=data_var, width=58).pack(side="left", fill="x", expand=True)
+
+        def browse_data() -> None:
+            value = filedialog.askopenfilename(
+                parent=dialog, title="选择粒子数据",
+                filetypes=[("支持的粒子数据", "*.bin *.h5 *.hdf5 *.fit *.fits *.csv *.tsv *.dat *.txt"),
+                           ("HDF5", "*.h5 *.hdf5"), ("FITS", "*.fit *.fits"),
+                           ("文本表格", "*.csv *.tsv *.dat *.txt"), ("RIOptiX BIN", "*.bin"),
+                           ("所有文件", "*.*")])
+            if value:
+                data_var.set(value)
+
+        ttk.Button(data_row, text="选择…", width=8, command=browse_data).pack(side="left", padx=(7, 0))
+        status = tk.Label(card, text="", bg="#0d1622", fg="#ff6b7a", anchor="w",
+                          font=("Microsoft YaHei UI", 9))
+        status.pack(fill="x", padx=20, pady=(9, 0))
+
+        def confirm() -> None:
+            data_text = data_var.get().strip()
+            try:
+                if not data_text:
+                    raise ValueError("请选择粒子数据文件。")
+                schema = inspect_particle_source(Path(data_text))
+                output_text = self.output_var.get().strip() or str(DEFAULT_OUTPUT)
+                Path(output_text).parent.mkdir(parents=True, exist_ok=True)
+                self.apply_session_selection("自由操作", "", data_text, output_text, refresh=False)
+                self.remember_session("自由操作", "", data_text, output_text)
+                status.configure(text=f"已识别：{schema.description}", fg="#55d7ff")
+                selected["ok"] = True
+                dialog.destroy()
+            except (OSError, ValueError, ParticleImportError) as exc:
+                status.configure(text=str(exc), fg="#ff6b7a")
+
+        buttons = tk.Frame(card, bg="#0d1622"); buttons.pack(fill="x", padx=20, pady=(8, 16))
+        ttk.Button(buttons, text="进入 RIOptiX", style="Accent.TButton", command=confirm).pack(side="right")
+        ttk.Button(buttons, text="取消", command=dialog.destroy).pack(side="right", padx=8)
+        dialog.protocol("WM_DELETE_WINDOW", dialog.destroy)
+        dialog.wait_window()
+        return bool(selected["ok"])
+
     def show_session_picker(self, startup: bool = False) -> bool:
+        if startup:
+            return self.show_startup_data_picker()
         dialog = tk.Toplevel(self.root)
         dialog.title("RIOptiX · 选择本次会话")
         dialog.geometry("820x430")
@@ -3230,11 +3323,10 @@ class RenderWindow:
                                             (time.perf_counter() - display_started) * 1000.0 * .20)
                 if interactive:
                     self.realtime_interactive_fps = self.realtime_display_fps
-                    self.tune_realtime_quality(elapsed_ms)
-                label = "DYNAMIC" if interactive else "REFINED"
+                label = "MOTION · FULL QUALITY" if interactive else "REFINED"
                 fps = self.realtime_display_fps or (1000.0 / max(1.0, elapsed_ms))
                 self.preview_badge.configure(
-                    text=f"REALTIME · {fps:4.0f} FPS · {label} {self.realtime_quality * 100:.0f}%",
+                    text=f"REALTIME · {fps:4.0f} FPS · {label}",
                     fg="#55d7ff" if fps >= 30 else "#ffb13b",
                 )
         if self.realtime_pending and not self.realtime_worker_active and self.mode != "render":

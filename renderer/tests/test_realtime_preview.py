@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sys
+import re
 from pathlib import Path
 
 import numpy as np
@@ -9,7 +10,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "app"))
 
-from render_gui import RenderWindow  # noqa: E402
+from render_gui import RenderWindow, default_output_path  # noqa: E402
 
 
 points, density = RenderWindow._synthetic_web_sample()
@@ -42,11 +43,16 @@ assert 0.98 <= (diagonal_x ** 2 + diagonal_y ** 2) ** .5 <= 1.0
 assert RenderWindow.gamepad_stick(3000, 3000, .20, 1.45) == (0.0, 0.0)
 assert RenderWindow.trigger_value(10, .10) == 0.0
 assert RenderWindow._hex_rgb_unit("#ffffff") == (1.0, 1.0, 1.0)
-dynamic = RenderWindow.adaptive_preview_profile(760, .55, True)
+motion = RenderWindow.adaptive_preview_profile(760, .55, True)
 refined = RenderWindow.adaptive_preview_profile(760, .55, False)
-fastest = RenderWindow.adaptive_preview_profile(760, .08, True)
-assert dynamic["fast_mode"] and dynamic["preview_width_cap"] < 760
-assert 8_000 <= dynamic["point_budget"] < refined["point_budget"]
+lowest_setting = RenderWindow.adaptive_preview_profile(760, .08, True)
+assert not motion["fast_mode"] and motion["motion_mode"] and motion["preview_width_cap"] == 760
+assert motion["point_budget"] == refined["point_budget"] == 120_000
 assert refined["preview_width_cap"] == 760 and not refined["fast_mode"]
-assert fastest["preview_width_cap"] < dynamic["preview_width_cap"]
+assert not refined["motion_mode"]
+assert lowest_setting["preview_width_cap"] == motion["preview_width_cap"]
+assert not motion["fast_upscale"]
+generated_output = default_output_path()
+assert generated_output.parent.name == "RIOptiX_videos"
+assert re.fullmatch(r"\d{4}_\d{2}_\d{2}_\d{2}_\d{2}\.mp4", generated_output.name)
 print("realtime preview OK", image.size, int(pixels.max()), round(float(pixels.mean()), 3))

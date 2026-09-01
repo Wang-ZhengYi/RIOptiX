@@ -2,7 +2,7 @@
 
 ## 启动会话
 
-RIOptiX 每次启动都显示会话选择器，不会自动填写 CSV、数据文件或输出位置。选择“自由操作”或“预设路径”时相机 CSV 会被禁用；选择“关键帧文件”时必须提供至少两个关键帧的 CSV。最近 12 次有效选择保存在 `%LOCALAPPDATA%/RIOptiX/session_history.json`，只记录路径和模式。
+RIOptiX 每次启动只要求选择粒子数据，也可以从最近数据记录中恢复。CSV 和视频路径都可以进入主界面后再选择，不是启动必填项。默认视频保存到 `%USERPROFILE%/Videos/RIOptiX_videos/年_月_日_时_分.mp4`。选择“自由操作”或“预设路径”时不需要相机 CSV；选择“关键帧文件”时必须提供至少两个关键帧的 CSV。最近 12 次有效选择保存在 `%LOCALAPPDATA%/RIOptiX/session_history.json`。
 
 ## 支持的粒子文件
 

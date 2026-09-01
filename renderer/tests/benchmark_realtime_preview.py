@@ -1,4 +1,4 @@
-"""Repeatable CPU preview benchmark for RIOptiX's game-style dynamic LOD."""
+"""Repeatable CPU benchmark for RIOptiX's full-quality motion preview."""
 from __future__ import annotations
 
 import sys
@@ -47,9 +47,10 @@ def benchmark(quality: float, frames: int = 10) -> tuple[float, dict[str, object
     return 1.0 / elapsed, profile
 
 
-balanced_fps, balanced = benchmark(.48)
-performance_fps, performance = benchmark(.25)
-print(f"balanced: {balanced_fps:.1f} fps · {balanced}")
-print(f"performance: {performance_fps:.1f} fps · {performance}")
-assert balanced_fps >= 30.0, "initial dynamic preview failed the 30 FPS target"
-assert performance_fps >= 30.0, "dynamic preview failed the 30 FPS performance target"
+motion_fps, motion = benchmark(1.0)
+comparison_fps, comparison = benchmark(.08)
+print(f"motion full quality: {motion_fps:.1f} fps · {motion}")
+print(f"quality-floor comparison: {comparison_fps:.1f} fps · {comparison}")
+assert motion["preview_width_cap"] == comparison["preview_width_cap"] == 760
+assert motion["point_budget"] == comparison["point_budget"] == 120_000
+assert not motion["fast_upscale"] and not comparison["fast_upscale"]
