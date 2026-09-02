@@ -84,6 +84,9 @@ assert(particleCacheSource.includes('pathlod_v11_csv_focus_regions'), "CSV-focus
 assert(particleCacheSource.includes('focus_distance2 <= 10.0**2, 1.0'), "10 Mpc/h CSV focus core is not sampled at 100%");
 assert(guiSource.includes("active_uploaded_camera_lod") && guiSource.includes("lod_points, lod_focuses = self.active_uploaded_camera_lod()"), "halo focus is not gated by an uploaded CSV");
 assert(guiSource.includes("gamepad_roll_axis") && guiSource.includes("wrap_camera_roll"), "continuous remappable controller roll is missing");
+assert(guiSource.includes('roll_left == roll_right') && guiSource.includes('set("LB")') && guiSource.includes('set("RB")'), "duplicate shoulder roll bindings are not self-healing");
+assert(guiSource.includes("gamepad_stick_boost_buttons") && guiSource.includes("gamepad_look_boost_var") && guiSource.includes("gamepad_move_boost_var"), "stick-click acceleration is missing");
+assert(guiSource.includes("visible == self.gpu_surface_visible") && guiSource.includes("if repeated_pressed:"), "GPU HUD redraw coalescing is missing");
 assert(csvSource.includes("monotoneSlope") && guiSource.includes("monotone_slope"), "time-aware monotone camera interpolation is missing");
 assert(particleCacheSource.includes("proxy /= proxy_mean"), "log-smoothed density contrast is not renormalized");
 assert(guiSource.includes("web_parity_var") && guiSource.includes('"webparity"'), "web-parity CSV/UI control is missing");

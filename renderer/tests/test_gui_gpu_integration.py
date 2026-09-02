@@ -9,7 +9,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "app"))
 
-from render_gui import RenderWindow  # noqa: E402
+from render_gui import RenderWindow, XInputGamepad, XINPUT_LB, XINPUT_RB  # noqa: E402
 
 
 def main() -> None:
@@ -20,10 +20,31 @@ def main() -> None:
     finally:
         RenderWindow.show_session_picker = original_picker
     result: dict[str, float] = {}
+    hud_probe: dict[str, int] = {}
+
+    def open_hud() -> None:
+        window.gamepad_hud_open = True
+        window.draw_gamepad_overlay()
+        window.root.update_idletasks()
+        assert window.gpu_controller_overlay.winfo_ismapped()
+        hud_probe["start"] = window.gpu_preview_frame_count
+
+    def close_hud() -> None:
+        assert window.gpu_preview_frame_count > hud_probe["start"]
+        hud_probe["frames"] = window.gpu_preview_frame_count - hud_probe["start"]
+        window.gamepad_hud_open = False
+        window.draw_gamepad_overlay()
 
     def verify() -> None:
         try:
             assert window.gpu_preview is not None and not window.gpu_preview_failed
+            assert window.binding_vars["roll_left"].get() != window.binding_vars["roll_right"].get()
+            pad = XInputGamepad()
+            roll_before = window.cam_roll_var.get()
+            window.apply_gamepad_camera(pad, .1, XINPUT_RB)
+            roll_right = window.cam_roll_var.get()
+            window.apply_gamepad_camera(pad, .1, XINPUT_LB)
+            assert roll_right > roll_before and window.cam_roll_var.get() < roll_right
             image = window.current_preview_image()
             assert image is not None
             pixels = np.asarray(image)
@@ -31,10 +52,13 @@ def main() -> None:
             assert window.gpu_preview_fps >= 30.0
             result["fps"] = window.gpu_preview_fps
             result["mean"] = float(pixels.mean())
+            assert hud_probe.get("frames", 0) > 0
         finally:
             window.close()
 
-    window.root.after(1800, verify)
+    window.root.after(500, open_hud)
+    window.root.after(1300, close_hud)
+    window.root.after(1900, verify)
     window.run()
     assert "fps" in result
     print(f"GUI GPU integration OK: {result['fps']:.1f} FPS · mean={result['mean']:.3f}")

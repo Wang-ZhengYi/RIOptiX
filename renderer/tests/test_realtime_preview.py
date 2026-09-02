@@ -11,7 +11,8 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "app"))
 
-from render_gui import RenderWindow, XINPUT_DPAD_LEFT, default_output_path  # noqa: E402
+from render_gui import (RenderWindow, XINPUT_DPAD_LEFT, XINPUT_L3, XINPUT_LB,
+                        XINPUT_R3, XINPUT_RB, default_output_path)  # noqa: E402
 
 
 points, density = RenderWindow._synthetic_web_sample()
@@ -54,6 +55,12 @@ assert RenderWindow._hex_rgb_unit("#ffffff") == (1.0, 1.0, 1.0)
 assert RenderWindow.gamepad_roll_axis(0x0200, 0x0100, 0x0200) == 1.0
 assert RenderWindow.gamepad_roll_axis(0x0100, 0x0100, 0x0200) == -1.0
 assert RenderWindow.gamepad_roll_axis(0x0300, 0x0100, 0x0200) == 0.0
+# Duplicate bindings from older controller.json files must recover to the
+# physical Xbox shoulder layout instead of cancelling both directions.
+assert RenderWindow.gamepad_roll_axis(XINPUT_RB, XINPUT_RB, XINPUT_RB) == 1.0
+assert RenderWindow.gamepad_roll_axis(XINPUT_LB, XINPUT_RB, XINPUT_RB) == -1.0
+assert RenderWindow.gamepad_stick_boost_buttons(False) == (XINPUT_L3, XINPUT_R3)
+assert RenderWindow.gamepad_stick_boost_buttons(True) == (XINPUT_R3, XINPUT_L3)
 assert abs(RenderWindow.wrap_camera_roll(181.0) + 179.0) < 1e-9
 assert abs(RenderWindow.wrap_camera_roll(-181.0) - 179.0) < 1e-9
 

@@ -134,7 +134,8 @@ ZH_EN = {
     "手柄设置  /  CONTROLLER": "CONTROLLER", "左摇杆死区": "Left-stick deadzone",
     "右摇杆死区": "Right-stick deadzone", "扳机死区": "Trigger deadzone",
     "响应曲线": "Response curve", "视角加速度": "Look acceleration",
-    "移动加速度": "Move acceleration", "反转视角 X": "Invert look X",
+    "移动加速度": "Move acceleration", "L3 视角加速": "L3 look boost",
+    "R3 移动加速": "R3 move boost", "反转视角 X": "Invert look X",
     "反转视角 Y": "Invert look Y", "交换摇杆": "Swap sticks",
     "启用震动": "Enable vibration", "震动强度": "Vibration strength",
     "全屏分辨率": "Fullscreen resolution", "预览刷新率": "Preview refresh rate",
@@ -463,6 +464,7 @@ class RenderWindow:
         self.gpu_preview_fps = 0.0
         self.gpu_preview_started = 0.0
         self.gpu_preview_frame_count = 0
+        self.gpu_surface_visible = False
         self.gamepad_enabled_var = tk.BooleanVar(value=True)
         self.fullscreen_preview_var = tk.BooleanVar(value=False)
         self.gamepad_look_sensitivity_var = tk.DoubleVar(value=1.0)
@@ -473,6 +475,8 @@ class RenderWindow:
         self.gamepad_response_curve_var = tk.DoubleVar(value=1.45)
         self.gamepad_look_acceleration_var = tk.DoubleVar(value=.25)
         self.gamepad_move_acceleration_var = tk.DoubleVar(value=.20)
+        self.gamepad_look_boost_var = tk.DoubleVar(value=2.0)
+        self.gamepad_move_boost_var = tk.DoubleVar(value=2.0)
         self.gamepad_invert_x_var = tk.BooleanVar(value=False)
         self.gamepad_invert_y_var = tk.BooleanVar(value=False)
         self.gamepad_swap_sticks_var = tk.BooleanVar(value=False)
@@ -549,6 +553,8 @@ class RenderWindow:
             "response_curve": self.gamepad_response_curve_var,
             "look_acceleration": self.gamepad_look_acceleration_var,
             "move_acceleration": self.gamepad_move_acceleration_var,
+            "look_stick_boost": self.gamepad_look_boost_var,
+            "move_stick_boost": self.gamepad_move_boost_var,
             "invert_x": self.gamepad_invert_x_var, "invert_y": self.gamepad_invert_y_var,
             "swap_sticks": self.gamepad_swap_sticks_var, "vibration": self.gamepad_vibration_var,
             "vibration_strength": self.gamepad_vibration_strength_var,
@@ -571,6 +577,13 @@ class RenderWindow:
                     variable.set(values[key])
                 except tk.TclError:
                     pass
+        # A duplicate roll binding is mathematically ambiguous: pressing that
+        # one bit would request left and right at the same time.  Older builds
+        # could persist this state through the binding comboboxes.  Recover to
+        # the documented Xbox shoulder layout instead of silently cancelling.
+        if self.binding_vars["roll_left"].get() == self.binding_vars["roll_right"].get():
+            self.binding_vars["roll_left"].set("LB")
+            self.binding_vars["roll_right"].set("RB")
 
     def install_controller_config_traces(self) -> None:
         for variable in self.controller_variables().values():
@@ -999,6 +1012,10 @@ class RenderWindow:
         slider(controller_panel, "视角加速度", self.gamepad_look_acceleration_var, 0, 2.0, .05,
                self.schedule_controller_config_save)
         slider(controller_panel, "移动加速度", self.gamepad_move_acceleration_var, 0, 2.0, .05,
+               self.schedule_controller_config_save)
+        slider(controller_panel, "L3 视角加速", self.gamepad_look_boost_var, 1.0, 4.0, .1,
+               self.schedule_controller_config_save)
+        slider(controller_panel, "R3 移动加速", self.gamepad_move_boost_var, 1.0, 4.0, .1,
                self.schedule_controller_config_save)
         option_flags = tk.Frame(controller_panel, bg=card); option_flags.pack(fill="x", pady=(5, 2))
         for label, variable in (("反转视角 X", self.gamepad_invert_x_var),
@@ -1777,6 +1794,9 @@ class RenderWindow:
         self.state.place_forget()
 
     def _show_gpu_surface(self, visible: bool) -> None:
+        if visible == self.gpu_surface_visible:
+            return
+        self.gpu_surface_visible = visible
         if visible:
             self.gpu_surface.place(x=0, y=0, relwidth=1.0, relheight=1.0)
             # The OpenGL surface is a sibling, not a copied Tk image. Keep the
@@ -2060,8 +2080,18 @@ class RenderWindow:
     @staticmethod
     def gamepad_roll_axis(buttons: int, roll_left: int, roll_right: int) -> float:
         """Resolve roll from the composed mask, including remapped triggers."""
+        if roll_left == roll_right:
+            # Defensive runtime recovery for a stale/corrupt controller.json.
+            # The settings loader also repairs the UI, but this guarantees the
+            # physical Xbox shoulders always remain usable in the same session.
+            roll_left, roll_right = XINPUT_LB, XINPUT_RB
         return ((1.0 if buttons & roll_right else 0.0) -
                 (1.0 if buttons & roll_left else 0.0))
+
+    @staticmethod
+    def gamepad_stick_boost_buttons(swapped: bool) -> tuple[int, int]:
+        """Return physical click buttons for (look, move) after stick swap."""
+        return (XINPUT_R3, XINPUT_L3) if swapped else (XINPUT_L3, XINPUT_R3)
 
     @staticmethod
     def wrap_camera_roll(value: float) -> float:
@@ -2151,20 +2181,27 @@ class RenderWindow:
             return
         repeated_pressed = pressed | self.gamepad_dpad_repeat(pressed, buttons, now)
         if self.position_menu_open:
+            changed = False
             if repeated_pressed & XINPUT_DPAD_UP:
                 self.position_menu_index = max(0, self.position_menu_index - 1)
+                changed = True
             if repeated_pressed & XINPUT_DPAD_DOWN:
                 self.position_menu_index = min(max(0, len(self.saved_positions) - 1), self.position_menu_index + 1)
+                changed = True
             if pressed & snapshot and self.saved_positions:
                 self.restore_saved_position(self.position_menu_index)
                 self.position_menu_open = False
                 self.pulse_gamepad()
+                changed = True
             if pressed & recall:
                 self.position_menu_open = False
-            self.draw_gamepad_overlay()
+                changed = True
+            if changed:
+                self.draw_gamepad_overlay()
             return
         if self.gamepad_hud_open:
-            self.handle_hud_buttons(repeated_pressed)
+            if repeated_pressed:
+                self.handle_hud_buttons(repeated_pressed)
             return
         if pressed & snapshot:
             self.export_gamepad_snapshot()
@@ -2239,6 +2276,8 @@ class RenderWindow:
             ("响应曲线", self.gamepad_response_curve_var, (.60, 3.0, .05)),
             ("视角加速度", self.gamepad_look_acceleration_var, (0.0, 2.0, .05)),
             ("移动加速度", self.gamepad_move_acceleration_var, (0.0, 2.0, .05)),
+            ("L3 视角加速", self.gamepad_look_boost_var, (1.0, 4.0, .1)),
+            ("R3 移动加速", self.gamepad_move_boost_var, (1.0, 4.0, .1)),
             ("全屏分辨率", self.fullscreen_resolution_var,
              (self.localized_option("桌面原生"), "1280x720", "1920x1080", "2560x1440", "3840x2160")),
             ("预览刷新率", self.preview_refresh_rate_var, (30, 60, 75, 90, 120, 144, 165, 240)),
@@ -2248,16 +2287,24 @@ class RenderWindow:
         ]
 
     def handle_hud_buttons(self, pressed: int) -> None:
+        if not pressed:
+            return
         items = self.hud_items()
         label, variable, specification = items[self.gamepad_hud_index]
         is_numeric = len(specification) == 3 and all(isinstance(item, (int, float)) for item in specification)
+        value_changed = False
         if self.gamepad_hud_editing and not is_numeric:
             options = list(specification)
             current = variable.get()
             index = options.index(current) if current in options else 0
-            if pressed & XINPUT_DPAD_UP: index = (index - 1) % len(options)
-            if pressed & XINPUT_DPAD_DOWN: index = (index + 1) % len(options)
-            variable.set(options[index])
+            if pressed & XINPUT_DPAD_UP:
+                index = (index - 1) % len(options)
+                value_changed = True
+            if pressed & XINPUT_DPAD_DOWN:
+                index = (index + 1) % len(options)
+                value_changed = True
+            if value_changed:
+                variable.set(options[index])
             if pressed & self.binding_code("snapshot"): self.gamepad_hud_editing = False
             if pressed & self.binding_code("recall"): self.gamepad_hud_editing = False
         else:
@@ -2269,6 +2316,7 @@ class RenderWindow:
                 low, high, step = specification
                 direction = -1 if pressed & XINPUT_DPAD_LEFT else 1
                 variable.set(max(low, min(high, float(variable.get()) + direction * step)))
+                value_changed = True
                 dynamic_key = next((key for key, candidate in self.dynamic_visual_variables()
                                     if candidate is variable), None)
                 if dynamic_key:
@@ -2279,7 +2327,7 @@ class RenderWindow:
             if pressed & self.binding_code("recall"):
                 self.gamepad_hud_open = False
                 self.gamepad_hud_editing = False
-        if label == "全屏预览":
+        if label == "全屏预览" and value_changed:
             self.apply_preview_fullscreen()
         self.draw_gamepad_overlay()
 
@@ -2316,6 +2364,14 @@ class RenderWindow:
         look_sensitivity *= 1.0 + max(0.0, self.gamepad_look_acceleration_var.get()) * look_push * look_push
         move_sensitivity = max(.2, min(3.0, self.gamepad_move_sensitivity_var.get()))
         move_sensitivity *= 1.0 + max(0.0, self.gamepad_move_acceleration_var.get()) * move_push * move_push
+        # Stick-click boost follows the physical stick. If stick functions are
+        # swapped, L3 accelerates movement and R3 accelerates looking.
+        look_click, move_click = self.gamepad_stick_boost_buttons(
+            bool(self.gamepad_swap_sticks_var.get()))
+        if buttons & look_click:
+            look_sensitivity *= max(1.0, min(4.0, self.gamepad_look_boost_var.get()))
+        if buttons & move_click:
+            move_sensitivity *= max(1.0, min(4.0, self.gamepad_move_boost_var.get()))
         yaw = math.atan2(forward[0], forward[2]) + lx * 1.55 * look_sensitivity * dt
         pitch = math.asin(max(-.999, min(.999, forward[1]))) - ly * 1.35 * look_sensitivity * dt
         pitch = max(-math.radians(88), min(math.radians(88), pitch))
