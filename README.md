@@ -1,6 +1,6 @@
 # RIOptiX
 
-RIOptiX 是面向暗物质大尺度结构的 Windows CUDA/OptiX 桌面渲染器。它提供中文/英文科技风格 GUI、Blender 式交互相机、Xbox 手柄控制、CSV 路径录制、路径感知 LOD、HDR10 视频、轻量实时预览，以及 OptiX 失败时的 CUDA 回退。
+RIOptiX 是面向暗物质大尺度结构的 Windows CUDA/OptiX 桌面渲染器。它提供中文/英文科技风格 GUI、Blender 式交互相机、Xbox 手柄控制、CSV 路径录制、路径感知 LOD、HDR10 视频、原生 WGL GPU 实时预览，以及 OptiX 失败时的 CUDA 回退。
 
 本仓库是从 `Roaming_the_inifinite` 拆分出的独立私有项目；GUI、原生渲染后端、安装器、测试和默认预设均在本仓库内维护，不依赖原综合项目的目录结构。
 
@@ -14,7 +14,9 @@ RIOptiX 是面向暗物质大尺度结构的 Windows CUDA/OptiX 桌面渲染器�
 
 ## 双层预览与控制
 
-移动相机与静止预览使用相同的内部分辨率、粒子预算和缩放质量，不再为了帧率降低画质。运动中仅收紧结构平滑与辉光扩散以避免画面发糊，停止移动约 0.2 秒后恢复完整精修后处理。点击“渲染预览”后才调用 OptiX/CUDA 生成像素准确的单帧；下一次移动会回到同质量的实时预览。
+实时预览通过原生 WGL/OpenGL 把完整代表粒子集一次上传并常驻显存；移动时只更新相机、路径焦点和视觉 uniform。蓝—青—白色表、alpha 曲线、δ 阈值、ISO、连续/离散结构、距离衰减、双层辉光、高光压缩与锐化均在 GPU 上实时执行，移动和静止使用相同像素分辨率与几何数据，不切换低画质。WGL 不可用时自动使用 CPU 等效预览；点击“渲染预览”才调用 OptiX/CUDA 生成像素准确单帧，正式视频管线不变。
+
+路径感知的 10 Mpc/h 全采样区域只会在用户上传并成功解析相机 CSV 后启用：优先读取 `halox/haloy/haloz`，缺少这些列时使用相机实际观察的 `tx/ty/tz`。未选择 CSV、CSV 没有可解析路径或没有焦点列时不会创建默认中心球；切换或移除 CSV 会使旧路径 LOD 失效并覆盖同一个缓存。
 
 鼠标使用中键旋转、Shift+中键平移、Ctrl+中键推拉和滚轮缩放。Xbox 手柄支持相对视线移动、俯仰/偏航、升降、翻滚、全屏、截图、五个位置槽、CSV 路径录制与可调 HUD；按键、死区、响应曲线、加速度、震动、全屏分辨率和预览刷新率都可在界面中设置并持久化。完整映射见 [交互控制](docs/CONTROLS.md)。
 
@@ -40,6 +42,10 @@ RIOptiX/
 # 静态和数据缓存测试
 npm test
 
+# Windows WGL/GPU 窗口与完整 GUI 集成测试
+python .\renderer\tests\test_gpu_preview_smoke.py
+python .\renderer\tests\test_gui_gpu_integration.py
+
 # 原生后端（RTX 30 系默认架构 86）
 .\renderer\scripts\build_windows.bat 86
 
@@ -54,4 +60,4 @@ OptiX 后端的开发构建需要通过 `OPTIX_ROOT` 指向 NVIDIA OptiX SDK；�
 
 ## 版本
 
-当前版本：`1.4.0`。版本号以根目录 `VERSION` 为唯一来源，遵循语义化版本。
+当前版本：`1.5.0`。版本号以根目录 `VERSION` 为唯一来源，遵循语义化版本。

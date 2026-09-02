@@ -11,7 +11,7 @@ from typing import Callable
 import numpy as np
 
 
-ALGORITHM_VERSION = "pathlod_v10_halo_core_full_sample"
+ALGORITHM_VERSION = "pathlod_v11_csv_focus_regions"
 BOX_SIZE = 250.0
 PROXY_GRID_SIZE = 96
 
@@ -89,6 +89,39 @@ def _cache_metadata(source: Path, signature_points: np.ndarray) -> dict[str, obj
             "density_proxy_mtime_ns": companion_stat.st_mtime_ns,
         })
     return metadata
+
+
+def _lod_signature_points(camera_points: np.ndarray | None,
+                          focus_points: np.ndarray | None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Return bounded camera/focus samples and their cache signature payload."""
+    anchors = np.empty((0, 3), dtype=np.float32)
+    if camera_points is not None:
+        points = np.asarray(camera_points, dtype=np.float32).reshape(-1, 3)
+        points = points[np.all(np.isfinite(points), axis=1)]
+        if len(points):
+            take = np.linspace(0, len(points) - 1, min(32, len(points)), dtype=np.int64)
+            anchors = points[take]
+    focuses = np.empty((0, 3), dtype=np.float32)
+    if focus_points is not None:
+        points = np.asarray(focus_points, dtype=np.float32).reshape(-1, 3)
+        points = points[np.all(np.isfinite(points), axis=1)]
+        if len(points):
+            # Repeated halox/y/z columns are common.  Deduplicate before the
+            # bounded sampling so one tracked halo does not crowd out another.
+            points = np.unique(np.round(points, decimals=5), axis=0).astype(np.float32)
+            take = np.linspace(0, len(points) - 1, min(16, len(points)), dtype=np.int64)
+            focuses = points[take]
+    signature = np.vstack((anchors, focuses)) if len(focuses) else anchors
+    return anchors, focuses, signature
+
+
+def cache_matches_lod(path: Path, source: Path,
+                      camera_points: np.ndarray | None = None,
+                      focus_points: np.ndarray | None = None) -> bool:
+    """Check that a prepared cache belongs to the currently uploaded CSV path."""
+    _anchors, focuses, signature = _lod_signature_points(camera_points, focus_points)
+    expected = dict(_cache_metadata(Path(source), signature), focus_count=int(len(focuses)))
+    return _valid_cache(Path(path), Path(path).with_suffix(".json"), expected)
 
 
 def _build_density_proxy(path: Path) -> tuple[np.ndarray, float]:
@@ -196,7 +229,8 @@ def _remove_obsolete_source_caches(cache_dir: Path, source: Path, keep: set[Path
 def prepare_particle_cache(source: Path, cache_dir: Path, sample: float, delta_cutoff: float,
                            progress: Callable[[float, str], None] | None = None,
                            camera_points: np.ndarray | None = None,
-                           halo: tuple[float, float, float] | None = None) -> Path:
+                           halo: tuple[float, float, float] | None = None,
+                           focus_points: np.ndarray | None = None) -> Path:
     """Return a compact path-aware LOD cache for a large particle file.
 
     Particles near the camera path, the tracked halo, and dense web nodes receive
@@ -208,23 +242,17 @@ def prepare_particle_cache(source: Path, cache_dir: Path, sample: float, delta_c
     # the native renderer. Baking either into this reusable cache makes GUI
     # changes irreversible and can carve axis-aligned holes out of the web.
     del sample, delta_cutoff
-    anchors = np.empty((0, 3), dtype=np.float32)
-    if camera_points is not None:
-        points = np.asarray(camera_points, dtype=np.float32).reshape(-1, 3)
-        points = points[np.all(np.isfinite(points), axis=1)]
-        if len(points):
-            take = np.linspace(0, len(points) - 1, min(32, len(points)), dtype=np.int64)
-            anchors = points[take]
-    halo_point = np.asarray(halo, dtype=np.float32) if halo is not None else None
+    # ``halo`` remains a compatibility input for older callers, but the GUI
+    # only supplies focus_points parsed from an explicitly uploaded CSV.
+    if focus_points is None and halo is not None:
+        focus_points = np.asarray(halo, dtype=np.float32).reshape(1, 3)
+    anchors, focuses, signature_points = _lod_signature_points(camera_points, focus_points)
     cache_dir.mkdir(parents=True, exist_ok=True)
-    signature_points = anchors
-    if halo_point is not None:
-        signature_points = np.vstack((signature_points, halo_point.reshape(1, 3)))
     output = cache_dir / cache_name(source, camera_points=signature_points)
     metadata_path = output.with_suffix(".json")
     # Cache invalidation is deliberately limited to the source data and camera
     # path/focus signature.  Render/display controls reuse the prepared data.
-    expected_metadata = _cache_metadata(source, signature_points)
+    expected_metadata = dict(_cache_metadata(source, signature_points), focus_count=int(len(focuses)))
     if _valid_cache(output, metadata_path, expected_metadata):
         _remove_obsolete_source_caches(cache_dir, source, {output, metadata_path})
         if progress:
@@ -283,13 +311,17 @@ def prepare_particle_cache(source: Path, cache_dir: Path, sample: float, delta_c
                 rates = np.where(distance2 < 110.0**2, np.maximum(rates, base_rate), rates)
                 rates = np.where(distance2 < 55.0**2, np.maximum(rates, max(.10, base_rate * 2.0)), rates)
                 rates = np.where(distance2 < 24.0**2, np.maximum(rates, max(.22, base_rate * 4.0)), rates)
-            if halo_point is not None:
-                halo_delta = np.abs(periodic_positions - np.mod(halo_point, BOX_SIZE))
-                halo_delta = np.minimum(halo_delta, BOX_SIZE - halo_delta)
-                halo_distance2 = np.einsum("ij,ij->i", halo_delta, halo_delta)
-                rates = np.where(halo_distance2 < 42.0**2, np.maximum(rates, .18), rates)
-                rates = np.where(halo_distance2 < 18.0**2, np.maximum(rates, .42), rates)
-                rates = np.where(halo_distance2 <= 10.0**2, 1.0, rates)
+            focus_distance2 = None
+            if len(focuses):
+                focus_distance2 = np.full(end - start, np.inf, dtype=np.float32)
+                for focus in focuses:
+                    focus_delta = np.abs(periodic_positions - np.mod(focus, BOX_SIZE))
+                    focus_delta = np.minimum(focus_delta, BOX_SIZE - focus_delta)
+                    focus_distance2 = np.minimum(
+                        focus_distance2, np.einsum("ij,ij->i", focus_delta, focus_delta))
+                rates = np.where(focus_distance2 < 42.0**2, np.maximum(rates, .18), rates)
+                rates = np.where(focus_distance2 < 18.0**2, np.maximum(rates, .42), rates)
+                rates = np.where(focus_distance2 <= 10.0**2, 1.0, rates)
             if density_proxy is not None:
                 # Select only the largest rate any density class can receive,
                 # then reconstruct density for those candidates. This avoids
@@ -317,8 +349,8 @@ def prepare_particle_cache(source: Path, cache_dir: Path, sample: float, delta_c
             # The opening shot resolves the selected halo itself.  Reapply the
             # core override after density LOD so even its densest particles are
             # retained at 100%; surrounding/far particles stay path-LOD sampled.
-            if halo_point is not None:
-                rates = np.where(halo_distance2 <= 10.0**2, 1.0, rates)
+            if focus_distance2 is not None:
+                rates = np.where(focus_distance2 <= 10.0**2, 1.0, rates)
             limits = rates.astype(np.float64) * float(2**32 - 1)
             keep = valid & (hashed.astype(np.float64) <= limits)
             kept = np.ascontiguousarray(block[keep], dtype="<f4")

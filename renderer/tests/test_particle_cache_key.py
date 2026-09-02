@@ -88,10 +88,17 @@ def main() -> None:
         with core_path.open("wb") as handle:
             handle.write(struct.pack("<i", len(core)))
             core.tofile(handle)
+        no_focus_cache = prepare_particle_cache(
+            core_path, root / "no_focus_cache", 1.0, -0.2,
+            camera_points=np.asarray([[125, 125, 125]], dtype=np.float32),
+        )
+        no_focus_count = struct.unpack("<i", no_focus_cache.read_bytes()[:4])[0]
+        assert no_focus_count < len(core), \
+            "camera path without a parsed CSV focus created a default 100% sphere"
         core_cache = prepare_particle_cache(
             core_path, root / "halo_cache", 1.0, -0.2,
             camera_points=np.asarray([[125, 125, 125]], dtype=np.float32),
-            halo=(125, 125, 125),
+            focus_points=np.asarray([[125, 125, 125]], dtype=np.float32),
         )
         core_count = struct.unpack("<i", core_cache.read_bytes()[:4])[0]
         assert core_count == len(core), "halo core inside 10 Mpc/h is not retained at 100%"

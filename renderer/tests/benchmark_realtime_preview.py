@@ -1,4 +1,4 @@
-"""Repeatable CPU benchmark for RIOptiX's full-quality motion preview."""
+"""Repeatable CPU benchmark for RIOptiX's adaptive motion preview."""
 from __future__ import annotations
 
 import sys
@@ -27,13 +27,21 @@ settings: dict[str, object] = {
     "alpha_x1": .3, "alpha_x2": .65, "alpha_y0": .04,
     "alpha_y1": .9, "alpha_y2": .9, "alpha_y3": .41,
     "continuous": True,
+    "high_detail": True,
     "colors": [(0.0, (0.0, .01, .04)), (.6, (.08, .42, .72)), (1.0, (1.0, 1.0, 1.0))],
     "halo_marker": False, "halo": (125.0, 125.0, 125.0),
 }
+positive = density[density > 0]
+settings.update({
+    "density_mean": float(np.mean(positive)),
+    "density_lmin": float(np.percentile(np.log(positive), 2)),
+    "density_lmax": float(np.percentile(np.log(positive), 98)),
+    "source_particle_count": len(points), "web_parity": False,
+})
 
 
 def benchmark(quality: float, frames: int = 10) -> tuple[float, dict[str, object]]:
-    profile = RenderWindow.adaptive_preview_profile(760, quality, True)
+    profile = RenderWindow.adaptive_preview_profile(760, quality, True, high_detail=True)
     active = dict(settings); active.update(profile)
     RenderWindow._render_realtime_frame(
         1600, 900, (188.0, 151.0, 163.0), (125.0, 125.0, 125.0), active, points, density
@@ -47,10 +55,8 @@ def benchmark(quality: float, frames: int = 10) -> tuple[float, dict[str, object
     return 1.0 / elapsed, profile
 
 
-motion_fps, motion = benchmark(1.0)
-comparison_fps, comparison = benchmark(.08)
-print(f"motion full quality: {motion_fps:.1f} fps · {motion}")
-print(f"quality-floor comparison: {comparison_fps:.1f} fps · {comparison}")
-assert motion["preview_width_cap"] == comparison["preview_width_cap"] == 760
-assert motion["point_budget"] == comparison["point_budget"] == 120_000
-assert not motion["fast_upscale"] and not comparison["fast_upscale"]
+motion_fps, motion = benchmark(1.0, frames=3)
+settled = RenderWindow.adaptive_preview_profile(760, 1.0, False, high_detail=True)
+print(f"motion/refined matched profile: {motion_fps:.1f} fps · {motion}")
+assert motion == settled
+assert not motion["motion_mode"] and not motion["fast_upscale"]

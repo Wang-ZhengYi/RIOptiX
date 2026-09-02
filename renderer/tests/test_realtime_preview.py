@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import sys
 import re
+import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -10,7 +11,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "app"))
 
-from render_gui import RenderWindow, default_output_path  # noqa: E402
+from render_gui import RenderWindow, XINPUT_DPAD_LEFT, default_output_path  # noqa: E402
 
 
 points, density = RenderWindow._synthetic_web_sample()
@@ -28,6 +29,13 @@ settings = {
     "colors": [(0.0, (0.0, .01, .04)), (.6, (.08, .42, .72)), (1.0, (1.0, 1.0, 1.0))],
     "halo_marker": True, "halo": (125.0, 125.0, 125.0),
 }
+positive = density[density > 0]
+settings.update({
+    "density_mean": float(np.mean(positive)),
+    "density_lmin": float(np.percentile(np.log(positive), 2)),
+    "density_lmax": float(np.percentile(np.log(positive), 98)),
+    "source_particle_count": len(points), "web_parity": False,
+})
 image = RenderWindow._render_realtime_frame(
     640, 360, (188.0, 151.0, 163.0), (125.0, 125.0, 125.0), settings, points, density
 )
@@ -43,15 +51,79 @@ assert 0.98 <= (diagonal_x ** 2 + diagonal_y ** 2) ** .5 <= 1.0
 assert RenderWindow.gamepad_stick(3000, 3000, .20, 1.45) == (0.0, 0.0)
 assert RenderWindow.trigger_value(10, .10) == 0.0
 assert RenderWindow._hex_rgb_unit("#ffffff") == (1.0, 1.0, 1.0)
+assert RenderWindow.gamepad_roll_axis(0x0200, 0x0100, 0x0200) == 1.0
+assert RenderWindow.gamepad_roll_axis(0x0100, 0x0100, 0x0200) == -1.0
+assert RenderWindow.gamepad_roll_axis(0x0300, 0x0100, 0x0200) == 0.0
+assert abs(RenderWindow.wrap_camera_roll(181.0) + 179.0) < 1e-9
+assert abs(RenderWindow.wrap_camera_roll(-181.0) - 179.0) < 1e-9
+
+# HUD D-pad values change once on the physical edge, then repeat after a
+# deliberate hold and accelerate without leaving queued input after release.
+repeat_window = RenderWindow.__new__(RenderWindow)
+repeat_window.gamepad_dpad_repeat_mask = 0
+repeat_window.gamepad_dpad_repeat_started = 0.0
+repeat_window.gamepad_dpad_repeat_last = 0.0
+assert repeat_window.gamepad_dpad_repeat(XINPUT_DPAD_LEFT, XINPUT_DPAD_LEFT, 10.0) == 0
+assert repeat_window.gamepad_dpad_repeat(0, XINPUT_DPAD_LEFT, 10.2) == 0
+assert repeat_window.gamepad_dpad_repeat(0, XINPUT_DPAD_LEFT, 10.34) == XINPUT_DPAD_LEFT
+assert repeat_window.gamepad_dpad_repeat(0, 0, 10.35) == 0
+assert repeat_window.gamepad_dpad_repeat_mask == 0
+
+# The realtime colour range must be sampled from the same full-source indices
+# as particles.cpp, including when a 500k streaming block starts between two
+# stride-aligned records.  Otherwise cyan/white balance changes after clicking
+# the native OptiX preview button.
+with tempfile.TemporaryDirectory(prefix="rioptix_palette_") as temporary:
+    source = Path(temporary) / "density.bin"
+    count = 600_003
+    records = np.empty((count, 4), dtype="<f4")
+    records[:, :3] = 0.0
+    records[:, 3] = np.linspace(.05, 20.0, count, dtype=np.float32)
+    with source.open("wb") as stream:
+        stream.write(int(count).to_bytes(4, "little", signed=True))
+        records.tofile(stream)
+    _, _, _, full_reference, source_count = RenderWindow._load_realtime_particles(
+        source, np.asarray((125.0, 125.0, 125.0), dtype=np.float32))
+    reference_step = max(1, count // 200_000)
+    expected_reference = np.sort(np.log(np.maximum(records[::reference_step, 3], 1e-12)))
+    assert source_count == count
+    assert np.array_equal(full_reference, expected_reference)
+    camera_csv = Path(temporary) / "camera.csv"
+    camera_csv.write_text(
+        "frame,x,y,z,tx,ty,tz\n0,1,2,3,10,20,30\n1,2,3,4,11,21,31\n",
+        encoding="utf-8",
+    )
+    camera_points, focus_points = RenderWindow.camera_path(camera_csv)
+    assert camera_points.shape == (2, 3)
+    assert np.array_equal(focus_points, np.asarray(((10, 20, 30), (11, 21, 31)), dtype=np.float32))
+    invalid_halo_csv = Path(temporary) / "invalid_halo.csv"
+    invalid_halo_csv.write_text(
+        "frame,x,y,z,tx,ty,tz,halox,haloy,haloz\n"
+        "0,1,2,3,10,20,30,nan,nan,nan\n"
+        "1,2,3,4,11,21,31,nan,nan,nan\n",
+        encoding="utf-8",
+    )
+    _, fallback_focus = RenderWindow.camera_path(invalid_halo_csv)
+    assert np.array_equal(
+        fallback_focus, np.asarray(((10, 20, 30), (11, 21, 31)), dtype=np.float32))
+    no_path_csv = Path(temporary) / "no_path.csv"
+    no_path_csv.write_text("frame,x,y,z,tx,ty,tz\n0,1,2,3,10,20,30\n", encoding="utf-8")
+    no_camera, no_focus = RenderWindow.camera_path(no_path_csv)
+    assert no_camera.shape == (0, 3) and no_focus.shape == (0, 3)
 motion = RenderWindow.adaptive_preview_profile(760, .55, True)
 refined = RenderWindow.adaptive_preview_profile(760, .55, False)
 lowest_setting = RenderWindow.adaptive_preview_profile(760, .08, True)
-assert not motion["fast_mode"] and motion["motion_mode"] and motion["preview_width_cap"] == 760
-assert motion["point_budget"] == refined["point_budget"] == 120_000
-assert refined["preview_width_cap"] == 760 and not refined["fast_mode"]
+detail_motion = RenderWindow.adaptive_preview_profile(760, .55, True, high_detail=True)
+detail_refined = RenderWindow.adaptive_preview_profile(760, .55, False, high_detail=True)
+assert not motion["fast_mode"] and not motion["motion_mode"]
+assert motion == refined
+assert not refined["fast_mode"]
 assert not refined["motion_mode"]
-assert lowest_setting["preview_width_cap"] == motion["preview_width_cap"]
+assert lowest_setting == motion
 assert not motion["fast_upscale"]
+assert detail_motion == detail_refined
+assert detail_refined["preview_width_cap"] > refined["preview_width_cap"]
+assert detail_refined["point_budget"] == 750_000
 generated_output = default_output_path()
 assert generated_output.parent.name == "RIOptiX_videos"
 assert re.fullmatch(r"\d{4}_\d{2}_\d{2}_\d{2}_\d{2}\.mp4", generated_output.name)

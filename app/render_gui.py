@@ -20,7 +20,8 @@ from tkinter import colorchooser, filedialog, messagebox, ttk
 import numpy as np
 from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageTk
 
-from particle_cache import prepare_particle_cache
+from gpu_preview import GpuPreviewError, GpuRealtimePreview
+from particle_cache import cache_matches_lod, prepare_particle_cache
 from particle_import import (ParticleImportError, inspect_particle_source,
                              prepare_particle_source, sample_particle_source)
 
@@ -428,7 +429,13 @@ class RenderWindow:
         self.preview_kind = "realtime"
         self.realtime_points: np.ndarray | None = None
         self.realtime_density: np.ndarray | None = None
+        self.realtime_density_mean = 1.0
+        self.realtime_log_reference: np.ndarray | None = None
+        self.realtime_source_count = 0
         self.realtime_source: Path | None = None
+        self.camera_lod_key: tuple[str, int, int] | None = None
+        self.camera_lod_points = np.empty((0, 3), dtype=np.float32)
+        self.camera_lod_focuses = np.empty((0, 3), dtype=np.float32)
         self.realtime_loading = False
         self.realtime_generation = 0
         self.realtime_last_presented_token = 0
@@ -443,10 +450,19 @@ class RenderWindow:
         self.realtime_present_ms = 4.0
         self.realtime_display_fps = 0.0
         self.realtime_interactive_fps = 0.0
-        # Camera motion keeps the same resolution and particle budget as the
-        # settled realtime image.  Only motion-blur-heavy post effects change.
+        # Interaction and settled preview intentionally share one complete
+        # render profile.  The pending-frame scheduler coalesces camera events
+        # without changing resolution, particle count or post processing.
         self.realtime_quality = 1.0
         self.realtime_interacting_until = 0.0
+        self.gpu_preview: GpuRealtimePreview | None = None
+        self.gpu_preview_failed = False
+        self.gpu_preview_timer: str | None = None
+        self.gpu_preview_data_key: tuple[int, int, int] | None = None
+        self.gpu_preview_last_present = 0.0
+        self.gpu_preview_fps = 0.0
+        self.gpu_preview_started = 0.0
+        self.gpu_preview_frame_count = 0
         self.gamepad_enabled_var = tk.BooleanVar(value=True)
         self.fullscreen_preview_var = tk.BooleanVar(value=False)
         self.gamepad_look_sensitivity_var = tk.DoubleVar(value=1.0)
@@ -481,6 +497,9 @@ class RenderWindow:
         self.gamepad_hud_open = False
         self.gamepad_hud_editing = False
         self.gamepad_hud_index = 0
+        self.gamepad_dpad_repeat_mask = 0
+        self.gamepad_dpad_repeat_started = 0.0
+        self.gamepad_dpad_repeat_last = 0.0
         self.position_menu_open = False
         self.position_menu_index = 0
         self.path_recording = False
@@ -680,25 +699,32 @@ class RenderWindow:
         viewport.pack(fill="both", expand=True)
         self.preview = tk.Canvas(viewport, bg=stage_bg, bd=0, highlightthickness=0)
         self.preview.pack(fill="both", expand=True)
-        self.preview.bind("<Configure>", self.schedule_preview_resize)
-        self.preview.bind("<ButtonPress-1>", lambda event: self.begin_camera_drag(event, "orbit"))
-        self.preview.bind("<B1-Motion>", self.drag_camera_view)
-        self.preview.bind("<ButtonRelease-1>", self.end_camera_drag)
-        self.preview.bind("<ButtonPress-3>", lambda event: self.begin_camera_drag(event, "pan"))
-        self.preview.bind("<B3-Motion>", self.drag_camera_view)
-        self.preview.bind("<ButtonRelease-3>", self.end_camera_drag)
-        self.preview.bind("<ButtonPress-2>", self.begin_blender_drag)
-        self.preview.bind("<B2-Motion>", self.drag_camera_view)
-        self.preview.bind("<ButtonRelease-2>", self.end_camera_drag)
-        self.preview.bind("<MouseWheel>", self.zoom_camera)
-        self.preview.bind("<Button-4>", lambda event: self.zoom_camera(event, 120))
-        self.preview.bind("<Button-5>", lambda event: self.zoom_camera(event, -120))
-        self.preview.bind("<Button-1>", lambda _event: self.preview.focus_set(), add="+")
-        self.preview.bind("<KeyPress>", self.camera_keypress)
+        self.gpu_surface = tk.Frame(viewport, bg=stage_bg, takefocus=True)
+
+        def bind_preview_input(widget) -> None:
+            widget.bind("<Configure>", self.schedule_preview_resize)
+            widget.bind("<ButtonPress-1>", lambda event: self.begin_camera_drag(event, "orbit"))
+            widget.bind("<B1-Motion>", self.drag_camera_view)
+            widget.bind("<ButtonRelease-1>", self.end_camera_drag)
+            widget.bind("<ButtonPress-3>", lambda event: self.begin_camera_drag(event, "pan"))
+            widget.bind("<B3-Motion>", self.drag_camera_view)
+            widget.bind("<ButtonRelease-3>", self.end_camera_drag)
+            widget.bind("<ButtonPress-2>", self.begin_blender_drag)
+            widget.bind("<B2-Motion>", self.drag_camera_view)
+            widget.bind("<ButtonRelease-2>", self.end_camera_drag)
+            widget.bind("<MouseWheel>", self.zoom_camera)
+            widget.bind("<Button-4>", lambda event: self.zoom_camera(event, 120))
+            widget.bind("<Button-5>", lambda event: self.zoom_camera(event, -120))
+            widget.bind("<Button-1>", lambda _event, target=widget: target.focus_set(), add="+")
+            widget.bind("<KeyPress>", self.camera_keypress)
+
+        bind_preview_input(self.preview)
+        bind_preview_input(self.gpu_surface)
         self.preview.create_text(20, 20, anchor="nw", text="拖动时间轴或调整参数生成预览",
                                  fill=dim, font=("Microsoft YaHei UI", 11), tags="placeholder")
         hud = tk.Label(viewport, text="OPTIX  ·  CUDA FALLBACK  ·  PATH-AWARE LOD  ·  BOX 250 Mpc/h", fg="#7fa3c7", bg="#07101a",
                        font=("Consolas", 9), padx=10, pady=5, highlightbackground="#1a334a", highlightthickness=1)
+        self.preview_hud = hud
         hud.place(x=12, y=12)
         self.preview_badge = tk.Label(viewport, text="JS-LIKE · REALTIME", fg="#55d7ff", bg="#07101a",
                                       font=("Consolas", 9, "bold"), padx=10, pady=5,
@@ -711,6 +737,14 @@ class RenderWindow:
             text="中键旋转 · Shift+中键平移 · Ctrl+中键推拉 · 滚轮缩放",
             fg="#4d617b", bg=stage_bg, font=("Microsoft YaHei UI", 9))
         self.interaction_hint.place(x=14, rely=1.0, y=-12, anchor="sw")
+        # A native WGL child window is always above the Tk canvas.  Keep the
+        # controller menus in a sibling widget so the full gamepad workflow is
+        # still visible while the realtime image is rendered by the GPU.
+        self.gpu_controller_overlay = tk.Label(
+            viewport, text="", justify="left", anchor="nw", fg="#9ab3ce", bg="#07101a",
+            font=("Consolas", 10), padx=16, pady=13,
+            highlightbackground="#2d526f", highlightthickness=2,
+        )
 
         timeline = tk.Frame(left, bg=panel_bg, highlightbackground="#24364c", highlightthickness=1); timeline.pack(fill="x")
         self.timeline_panel = timeline
@@ -1204,48 +1238,144 @@ class RenderWindow:
             weights.append(rng.uniform(.72, 1.0, len(cloud)).astype(np.float32))
         return np.concatenate(points), np.concatenate(weights)
 
+    def active_uploaded_camera_lod(self) -> tuple[np.ndarray, np.ndarray]:
+        """Return camera/focus samples only from a valid user-selected CSV."""
+        empty = np.empty((0, 3), dtype=np.float32)
+        if self.canonical_option(self.record_mode_var.get()) != "关键帧文件" or not self.csv_path:
+            return empty, empty
+        try:
+            path = self.csv_path.resolve()
+            stat = path.stat()
+            key = (str(path), int(stat.st_mtime_ns), int(stat.st_size))
+            if key != self.camera_lod_key:
+                self.validate_camera_csv(path)
+                self.camera_lod_points, self.camera_lod_focuses = self.camera_path(path)
+                self.camera_lod_key = key
+            return self.camera_lod_points, self.camera_lod_focuses
+        except (OSError, ValueError):
+            self.camera_lod_key = None
+            self.camera_lod_points, self.camera_lod_focuses = empty, empty
+            return empty, empty
+
     def _preview_particle_source(self) -> Path | None:
         try:
             source = Path(self.data_var.get()).expanduser()
         except (AttributeError, TypeError):
             return None
         if source.name.endswith("_full_density.bin"):
+            prepared = PARTICLE_CACHE / f"{source.stem}_path_lod.bin"
+            camera_points, focus_points = self.active_uploaded_camera_lod()
+            if prepared.is_file() and cache_matches_lod(
+                    prepared, source,
+                    camera_points if len(camera_points) else None,
+                    focus_points if len(focus_points) else None):
+                return prepared
             companion = source.with_name(source.name.replace("_full_density.bin", "_density.bin"))
             if companion.is_file():
                 return companion
         return source if source.is_file() else None
 
+    @staticmethod
+    def _load_realtime_particles(source: Path, focus_points: np.ndarray | None = None) -> tuple[
+            np.ndarray, np.ndarray, float, np.ndarray, int]:
+        """Build a deterministic representative with CSV focus regions when present."""
+        if source.suffix.lower() == ".bin":
+            with source.open("rb") as handle:
+                count = int.from_bytes(handle.read(4), "little", signed=True)
+            if count <= 0 or source.stat().st_size < 4 + count * 16:
+                raise ValueError("invalid particle preview source")
+            records = np.memmap(source, dtype="<f4", mode="r", offset=4, shape=(count, 4))
+            representative_count = min(count, 900_000)
+            rng = np.random.default_rng(20260826)
+            if representative_count < count:
+                base_indices = np.sort(rng.choice(count, representative_count, replace=False))
+            else:
+                base_indices = np.arange(count, dtype=np.int64)
+            local_indices: list[np.ndarray] = []
+            block_size = 500_000
+            focuses = (np.asarray(focus_points, dtype=np.float32).reshape(-1, 3)
+                       if focus_points is not None else np.empty((0, 3), dtype=np.float32))
+            focuses = focuses[np.all(np.isfinite(focuses), axis=1)]
+            focus_mod = np.mod(focuses, 250.0)
+            density_sum = 0.0
+            density_count = 0
+            # Use the same deterministic full-source percentile sample as the
+            # native CUDA/OptiX particle builder.  Computing the colour range
+            # from the randomly selected realtime representatives made the
+            # cyan/white balance drift between interactive and final frames.
+            reference_step = max(1, count // 200_000)
+            log_reference_blocks: list[np.ndarray] = []
+            for start in range(0, count, block_size):
+                block = np.asarray(records[start:min(count, start + block_size)])
+                valid_density = np.isfinite(block[:, 3]) & (block[:, 3] > 0.0)
+                if np.any(valid_density):
+                    density_sum += float(np.sum(block[valid_density, 3], dtype=np.float64))
+                    density_count += int(np.count_nonzero(valid_density))
+                first_reference = (-start) % reference_step
+                reference_density = np.maximum(
+                    np.asarray(block[first_reference::reference_step, 3], dtype=np.float32),
+                    np.float32(1e-12))
+                if len(reference_density):
+                    log_reference_blocks.append(np.log(reference_density).astype(np.float32))
+                if len(focus_mod):
+                    periodic_positions = np.mod(block[:, :3], 250.0)
+                    focus_distance2 = np.full(len(block), np.inf, dtype=np.float32)
+                    for focus in focus_mod:
+                        delta = np.abs(periodic_positions - focus)
+                        delta = np.minimum(delta, 250.0 - delta)
+                        focus_distance2 = np.minimum(
+                            focus_distance2, np.einsum("ij,ij->i", delta, delta))
+                    local = np.flatnonzero(np.all(np.isfinite(block[:, :3]), axis=1) &
+                                                 (focus_distance2 <= 10.0 ** 2))
+                    if len(local):
+                        local_indices.append(local.astype(np.int64) + start)
+            if local_indices:
+                base_indices = np.unique(np.concatenate((base_indices, *local_indices)))
+            sample = np.asarray(records[base_indices])
+            sample = sample[np.isfinite(sample).all(axis=1)]
+            positions, raw_density = sample[:, :3], sample[:, 3]
+            log_reference = np.sort(np.concatenate(log_reference_blocks))
+            density_mean = density_sum / max(1, density_count)
+            metadata_path = source.with_suffix(".json")
+            try:
+                metadata = json.loads(metadata_path.read_text(encoding="utf-8-sig"))
+                override = float(metadata.get("mean_density", 0.0))
+                if np.isfinite(override) and override > 0.0:
+                    density_mean = override
+            except (OSError, ValueError, TypeError, json.JSONDecodeError):
+                pass
+            source_count = count
+        else:
+            positions, raw_density = sample_particle_source(source)
+            positive = np.asarray(raw_density)[np.asarray(raw_density) > 0]
+            density_mean = float(np.mean(positive, dtype=np.float64)) if len(positive) else 1.0
+            source_count = len(positions)
+            reference_step = max(1, len(raw_density) // 200_000)
+            log_reference = np.sort(np.log(np.maximum(
+                np.asarray(raw_density[::reference_step], dtype=np.float32),
+                np.float32(1e-12))))
+        density = np.maximum(np.asarray(raw_density, dtype=np.float32), np.float32(1e-12))
+        points = np.ascontiguousarray(np.mod(positions, 250.0), dtype=np.float32)
+        return points, density, max(1e-12, float(density_mean)), log_reference, int(source_count)
+
     def ensure_realtime_data(self) -> None:
         source = self._preview_particle_source()
         if self.realtime_points is None:
             self.realtime_points, self.realtime_density = self._synthetic_web_sample()
+            self.realtime_source_count = len(self.realtime_points)
+            positive = self.realtime_density[self.realtime_density > 0]
+            self.realtime_density_mean = float(np.mean(positive)) if len(positive) else 1.0
+            self.realtime_log_reference = np.sort(np.log(np.maximum(positive, 1e-12)))
         if source is None or source == self.realtime_source or self.realtime_loading:
             return
         self.realtime_loading = True
+        _camera_points, focus_points = self.active_uploaded_camera_lod()
 
         def load() -> None:
             try:
-                if source.suffix.lower() == ".bin":
-                    with source.open("rb") as handle:
-                        count = int.from_bytes(handle.read(4), "little", signed=True)
-                    if count <= 0 or source.stat().st_size < 4 + count * 16:
-                        raise ValueError("invalid particle preview source")
-                    records = np.memmap(source, dtype="<f4", mode="r", offset=4, shape=(count, 4))
-                    block_size = min(4096, count)
-                    block_count = min(112, max(1, count // block_size))
-                    starts = np.linspace(0, max(0, count - block_size), block_count, dtype=np.int64)
-                    sample = np.concatenate([np.asarray(records[start:start + block_size]) for start in starts])
-                    valid = np.isfinite(sample).all(axis=1)
-                    sample = sample[valid]
-                    positions, raw_density = sample[:, :3], sample[:, 3]
-                else:
-                    positions, raw_density = sample_particle_source(source)
-                rho = np.maximum(np.asarray(raw_density, dtype=np.float64), 1e-20)
-                logged = np.log1p(rho / max(float(np.median(rho)), 1e-20))
-                low, high = np.percentile(logged, (3.0, 99.7))
-                density = np.clip((logged - low) / max(1e-9, high - low), 0.0, 1.0).astype(np.float32)
-                self.realtime_points = np.ascontiguousarray(np.mod(positions, 250.0), dtype=np.float32)
-                self.realtime_density = density
+                (self.realtime_points, self.realtime_density, self.realtime_density_mean,
+                 self.realtime_log_reference, self.realtime_source_count) = self._load_realtime_particles(
+                    source, focus_points if len(focus_points) else None)
                 self.realtime_source = source
             except (OSError, ValueError, MemoryError, ParticleImportError):
                 pass
@@ -1267,9 +1397,13 @@ class RenderWindow:
     def _render_realtime_frame(width: int, height: int, camera: tuple[float, float, float],
                                target: tuple[float, float, float], settings: dict[str, object],
                                points: np.ndarray, density: np.ndarray) -> Image.Image:
-        # Interaction is intentionally capped below the viewport resolution;
-        # the native preview button remains the pixel-accurate quality check.
-        width_cap = max(256.0, min(1080.0, float(settings.get("preview_width_cap", 640.0))))
+        # Free-camera motion and its settled image use the same width cap.  The
+        # high-detail cap keeps thin web structure through viewport upscaling.
+        high_detail = bool(settings.get("high_detail", False))
+        motion_mode = bool(settings.get("motion_mode", False))
+        maximum_width_cap = 1440.0 if high_detail else 1080.0
+        width_cap = max(256.0, min(maximum_width_cap,
+                                   float(settings.get("preview_width_cap", 640.0))))
         scale = min(1.0, width_cap / max(1, width))
         render_width = max(256, int(width * scale))
         render_height = max(144, int(height * scale))
@@ -1277,6 +1411,8 @@ class RenderWindow:
         cam = np.asarray(camera, dtype=np.float32)
         forward = np.asarray(target, dtype=np.float32) - cam
         distance = float(np.linalg.norm(forward))
+        far_geometry_u = max(0.0, min(1.0, (distance - 70.0) / 430.0))
+        far_geometry = far_geometry_u * far_geometry_u * (3.0 - 2.0 * far_geometry_u)
         forward /= max(distance, 1e-6)
         world_up = np.asarray((0.0, 1.0, 0.0), dtype=np.float32)
         right = np.cross(forward, world_up)
@@ -1288,35 +1424,72 @@ class RenderWindow:
         rolled_right = right * math.cos(roll) + up * math.sin(roll)
         rolled_up = up * math.cos(roll) - right * math.sin(roll)
 
-        sample_fraction = max(.05, min(1.0, float(settings["sample"])))
-        stride = max(1, int(round(1.0 / sample_fraction)))
+        requested_sample_fraction = max(.05, min(1.0, float(settings["sample"])))
+        # A free view uses the loaded representatives for geometric continuity
+        # both during and after movement, even when final-render sampling is
+        # low. Brightness still honours that control via source-count energy.
+        preview_sample_fraction = (1.0 if high_detail and not motion_mode
+                                   else requested_sample_fraction)
+        stride = max(1, int(round(1.0 / preview_sample_fraction)))
         points = points[::stride]
         density = density[::stride]
         point_budget = max(4_096, int(settings.get("point_budget", 120_000)))
+        if high_detail and not motion_mode:
+            # Long-range web views need more representatives than halo closeups
+            # because their thin ridges cover many more screen pixels.
+            point_budget = int(round(point_budget * (1.0 + .75 * far_geometry)))
         if len(points) > point_budget:
-            # Stable striding avoids temporal sparkle while bounding the cost of
-            # every camera frame.  It is the CPU equivalent of a game-engine LOD.
-            budget_stride = max(1, math.ceil(len(points) / point_budget))
-            points = points[::budget_stride]
-            density = density[::budget_stride]
+            # Stable coverage of the seeded representative set avoids temporal
+            # sparkle and keeps halo-core samples instead of selecting a new
+            # random subset on every camera frame.
+            keep = np.linspace(0, len(points) - 1, point_budget, dtype=np.int64)
+            points, density = points[keep], density[keep]
+        effective_source_count = max(1.0, float(settings.get("source_particle_count", len(points))) *
+                                     requested_sample_fraction)
+        # A representative stands for particles at nearby sub-pixel positions.
+        # Sub-linear compensation restores surface brightness without turning
+        # every retained point into an isolated saturated star.
+        representation_ratio = effective_source_count / max(1, len(points))
+        if high_detail:
+            # Keep representative-particle compensation from crushing nearby
+            # halo cores into a single white plate.  Bloom supplies the broad
+            # halo while this layer preserves filament and sub-halo detail.
+            representation_gain = max(1.0, min(16.0, representation_ratio ** .55))
+        else:
+            representation_gain = max(1.0, min(60.0, representation_ratio ** .82))
         relative = points - cam
         relative -= np.round(relative / 250.0) * 250.0
         view_z = relative @ forward
-        density_cutoff = max(0.0, min(.9, (float(settings["delta"]) + .2) * .16))
-        visible = ((view_z > .05) & (view_z < float(settings["viewrange"])) &
+        distance_squared = np.einsum("ij,ij->i", relative, relative)
+        density_mean_setting = settings.get("density_mean")
+        density_mean = max(1e-12, float(density_mean_setting) if density_mean_setting is not None
+                           else float(np.mean(density)))
+        web_parity = bool(settings.get("web_parity", False))
+        density_cutoff = -np.inf if web_parity else (1.0 + float(settings["delta"])) * density_mean
+        view_range = float(settings["viewrange"])
+        visible = ((view_z > .05) & (distance_squared < view_range * view_range) &
                    (density >= density_cutoff))
         if not np.any(visible):
             return Image.new("RGB", (width, height), "#01050b")
         relative = relative[visible]
         z = view_z[visible]
-        values = density[visible]
+        distances = np.sqrt(distance_squared[visible])
+        raw_density = density[visible]
+        lmin_setting, lmax_setting = settings.get("density_lmin"), settings.get("density_lmax")
+        lmin = (float(lmin_setting) if lmin_setting is not None else
+                float(np.log(max(1e-12, float(np.percentile(raw_density, 2))))))
+        lmax = (float(lmax_setting) if lmax_setting is not None else
+                float(np.log(max(1e-12, float(np.percentile(raw_density, 98))))))
+        values = np.clip((np.log(np.maximum(raw_density, 1e-12)) - lmin) /
+                         max(1e-9, lmax - lmin), 0.0, 1.0)
         tan_half = math.tan(math.radians(float(settings["fov"])) * .5)
         screen_x = (relative @ rolled_right) / np.maximum(z * tan_half, 1e-5)
         screen_y = (relative @ rolled_up) / np.maximum(z * tan_half / aspect, 1e-5)
         inside = (np.abs(screen_x) <= 1.03) & (np.abs(screen_y) <= 1.03)
         if not np.any(inside):
             return Image.new("RGB", (width, height), "#01050b")
-        screen_x, screen_y, z, values = screen_x[inside], screen_y[inside], z[inside], values[inside]
+        screen_x, screen_y, z = screen_x[inside], screen_y[inside], z[inside]
+        values, distances = values[inside], distances[inside]
         px = np.clip(((screen_x * .5 + .5) * (render_width - 1)).astype(np.int32), 0, render_width - 1)
         py = np.clip(((.5 - screen_y * .5) * (render_height - 1)).astype(np.int32), 0, render_height - 1)
         flat = py * render_width + px
@@ -1324,49 +1497,121 @@ class RenderWindow:
         color_stops = settings["colors"]
         positions = np.asarray([item[0] for item in color_stops], dtype=np.float32)
         colors = np.asarray([item[1] for item in color_stops], dtype=np.float32)
-        mapped = np.column_stack([np.interp(values, positions, colors[:, channel]) for channel in range(3)])
+        color_values = values if web_parity else np.sqrt(values)
+        mapped = np.column_stack([np.interp(color_values, positions, colors[:, channel]) for channel in range(3)])
         alpha_x = np.asarray((0.0, float(settings["alpha_x1"]), float(settings["alpha_x2"]), 1.0))
         alpha_y = np.asarray((float(settings["alpha_y0"]), float(settings["alpha_y1"]),
                               float(settings["alpha_y2"]), float(settings["alpha_y3"])))
-        alpha = np.interp(values, alpha_x, alpha_y)
-        depth_fade = np.clip(1.25 - z / max(float(settings["viewrange"]), 1.0), .18, 1.0)
+        segment = np.minimum(2, np.searchsorted(alpha_x[1:], values, side="left"))
+        x0, x1 = alpha_x[segment], alpha_x[segment + 1]
+        alpha_u = np.clip((values - x0) / np.maximum(1e-6, x1 - x0), 0.0, 1.0)
+        alpha_u = alpha_u * alpha_u * (3.0 - 2.0 * alpha_u)
+        alpha = alpha_y[segment] + (alpha_y[segment + 1] - alpha_y[segment]) * alpha_u
+        if web_parity:
+            alpha = np.maximum(alpha, .04 + values * (.90 - .04))
         floor = max(0.0, min(1.0, float(settings["floor"])))
-        weight = np.maximum(alpha, floor * .055) * depth_fade * (0.12 + float(settings["opacity"]) * 2.8)
-        weight *= .42 + .75 * np.sqrt(np.clip(values, 0.0, 1.0))
+        attenuation = np.clip(1.0 - distances / max(1.0, float(settings["dark"])), 0.0, 1.0)
+        attenuation = attenuation * attenuation * (3.0 - 2.0 * attenuation)
+        brightness = floor + (1.0 - floor) * attenuation
+        exposure = max(0.0, float(settings["iso"]) / 100.0)
+        mapped *= (brightness * exposure)[:, None]
+        weight = alpha * max(0.0, float(settings["opacity"])) * representation_gain
 
         pixel_count = render_width * render_height
-        accum = np.empty((render_height, render_width, 3), dtype=np.float32)
+        accumulated_weight = np.bincount(flat, weights=weight, minlength=pixel_count).reshape(
+            render_height, render_width).astype(np.float32)
+        accumulated_color = np.empty((render_height, render_width, 3), dtype=np.float32)
         for channel in range(3):
-            accum[..., channel] = np.bincount(flat, weights=mapped[:, channel] * weight,
-                                               minlength=pixel_count).reshape(render_height, render_width)
-        energy = np.max(accum, axis=2)
-        positive = energy[energy > 0]
-        normalizer = float(np.percentile(positive, 99.5)) if positive.size else 1.0
-        exposure = max(.18, float(settings["iso"]) / 78.0)
+            accumulated_color[..., channel] = np.bincount(
+                flat, weights=mapped[:, channel] * weight, minlength=pixel_count).reshape(
+                    render_height, render_width)
+        inverse_weight = np.divide(1.0, accumulated_weight, out=np.zeros_like(accumulated_weight),
+                                   where=accumulated_weight > 1e-7)
+        coverage = 1.0 - np.exp(-accumulated_weight)
+        compressed_weight = coverage if web_parity else np.log1p(accumulated_weight)
+        linear = accumulated_color * inverse_weight[..., None] * compressed_weight[..., None]
+        median_depth = max(.5, float(np.median(z))) if len(z) else 1.0
+        base_point_size = (float(settings["structsize"]) if bool(settings["continuous"]) else
+                           float(settings["pointsize"]))
+        if bool(settings["continuous"]):
+            max_point_size = 14.0 if high_detail else 60.0
+        else:
+            max_point_size = 14.0
+        projected_size = max(.5, min(max_point_size,
+                                     base_point_size * (render_height / (2.0 * tan_half)) / median_depth))
+        # CUDA splats write their unnormalised radial kernel into every covered
+        # pixel.  PIL's Gaussian filter is energy-normalised, so compensate by
+        # the analytical kernel area before tone mapping.
+        if high_detail:
+            splat_energy = max(1.0, min(8.0, .035 * projected_size * projected_size))
+        else:
+            splat_energy = max(1.0, min(60.0, .15 * projected_size * projected_size))
+        linear *= splat_energy
         compression = max(.35, float(settings["compression"]))
-        rgb = 1.0 - np.exp(-accum * exposure / max(normalizer * compression, 1e-5))
-        rgb *= max(.55, min(1.45, (800.0 / max(1.0, float(settings["dark"]))) ** .22))
+        positive_linear = np.maximum(linear, 0.0)
+        if high_detail:
+            # A Reinhard shoulder rolls highlights off gradually, retaining
+            # density variation inside bright halo cores instead of clipping
+            # the whole region to white before bloom is applied.
+            rgb = positive_linear / (positive_linear + compression * 1.10)
+        else:
+            rgb = 1.0 - np.exp(-positive_linear / compression)
+        if web_parity:
+            rgb *= 1.45
         rgb = np.clip(rgb, 0.0, 1.0)
         base = Image.fromarray((rgb * 255.0).astype(np.uint8), "RGB")
         point_size = max(.2, float(settings["pointsize"]))
         fast_mode = bool(settings.get("fast_mode", False))
-        motion_mode = bool(settings.get("motion_mode", False))
-        if point_size >= 1.35 and not fast_mode:
+        if not bool(settings["continuous"]) and point_size >= 1.35 and not fast_mode:
             kernel = min(7, max(3, int(point_size * 1.8) | 1))
             base = base.filter(ImageFilter.MaxFilter(kernel))
         if bool(settings["continuous"]):
-            structure_blur = (.10 + float(settings["structsize"]) * .025 if motion_mode else
-                              .45 + float(settings["structsize"]) * .12)
-            if structure_blur >= .18:
-                base = base.filter(ImageFilter.GaussianBlur(structure_blur))
+            if high_detail:
+                structure_blur = max(.12, min(.75, projected_size * (.030 if motion_mode else .045)))
+                # Preserve the one-pixel density core and add the smooth kernel
+                # as a second layer.  Blurring the core itself made every
+                # filament soft; this two-scale composite keeps edges legible.
+                structure_layer = base.filter(ImageFilter.GaussianBlur(structure_blur))
+                structure_layer = ImageEnhance.Brightness(structure_layer).enhance(.62)
+                base = ImageChops.screen(base, structure_layer)
+            else:
+                structure_blur = max(.20, min(3.5, projected_size * (.14 if motion_mode else .17)))
+                if structure_blur >= .18:
+                    base = base.filter(ImageFilter.GaussianBlur(structure_blur))
+            # Representative particles leave sub-pixel gaps that do not exist
+            # in the full OptiX framebuffer.  A compact screen-space density
+            # reconstruction restores that missing coverage without changing
+            # void boundaries or relying on temporal accumulation.
+            if high_detail:
+                near_coverage_radius = max(.85, min(2.20, projected_size * .120))
+                coverage_radius = near_coverage_radius * (1.0 - far_geometry) + 1.90 * far_geometry
+                coverage_strength = (.72 + .55 * min(1.0, max(0.0, float(settings["far_glow"])))
+                                     + 2.20 * far_geometry)
+                base_gain = 1.00
+            else:
+                coverage_radius = max(.45, min(2.2, projected_size * .075))
+                coverage_strength = .55 + 1.25 * max(0.0, float(settings["far_glow"]))
+                base_gain = 1.55
+            coverage_layer = base.filter(ImageFilter.GaussianBlur(coverage_radius))
+            coverage_layer = ImageEnhance.Brightness(coverage_layer).enhance(coverage_strength)
+            if high_detail and far_geometry > .02:
+                coverage_layer = coverage_layer.filter(ImageFilter.UnsharpMask(
+                    radius=1, percent=int(round(80 + 80 * far_geometry)), threshold=1))
+            base = ImageChops.screen(base, coverage_layer)
+            base = ImageEnhance.Brightness(base).enhance(base_gain)
         threshold = float(settings["bloom_threshold"])
         far_boost = float(settings["far_glow"]) * min(1.0, max(0.0, (distance - 60.0) / 260.0))
-        radius = ((1.0 + 8.0 * float(settings["bloom_radius"]) + min(5.0, distance / 100.0)) /
+        native_radius = 1.0 + 7.0 * float(settings["bloom_radius"]) + min(2.0, distance / 220.0)
+        radius = (native_radius * render_width / 1920.0 /
                   max(.45, float(settings["glow_sharpness"]) / 5.0))
+        if high_detail:
+            # A wide bloom is useful around nearby haloes; at long range it
+            # must contract so thin web ridges are not merged into soft fog.
+            radius *= .72 * (1.0 - .36 * far_geometry)
         if motion_mode:
-            # Preserve the full bloom calculation while reducing only its
-            # spatial spread during camera motion.
-            radius *= .42
+            # Preserve the same bloom model while limiting its screen-space
+            # radius at reduced interaction resolution.
+            radius *= .72
         if fast_mode:
             # PIL's point LUT executes in C and is much cheaper than allocating
             # three full floating-point bloom arrays on every mouse/gamepad tick.
@@ -1384,9 +1629,16 @@ class RenderWindow:
         bloom = ImageEnhance.Brightness(bloom).enhance(.8 + 2.6 * (float(settings["bloom_strength"]) + far_boost))
         base = ImageChops.screen(base, bloom)
         if float(settings["sharpen"]) > .02 and not fast_mode:
-            sharpened = base.filter(ImageFilter.UnsharpMask(radius=max(1, int(float(settings["sharpen_radius"]))),
-                                                            percent=110, threshold=3))
-            base = Image.blend(base, sharpened, min(1.0, float(settings["sharpen"])))
+            if high_detail:
+                sharpened = base.filter(ImageFilter.UnsharpMask(
+                    radius=max(1, int(round(float(settings["sharpen_radius"]) * .55))),
+                    percent=190, threshold=2))
+                sharpen_amount = min(1.0, max(.60, float(settings["sharpen"])))
+            else:
+                sharpened = base.filter(ImageFilter.UnsharpMask(
+                    radius=max(1, int(float(settings["sharpen_radius"]))), percent=110, threshold=3))
+                sharpen_amount = min(1.0, float(settings["sharpen"]))
+            base = Image.blend(base, sharpened, sharpen_amount)
         overlay = ImageDraw.Draw(base, "RGBA")
         if bool(settings["box_wire"]):
             corners = np.asarray([(x, y, z) for x in (0.0, 250.0) for y in (0.0, 250.0)
@@ -1417,11 +1669,27 @@ class RenderWindow:
                     overlay.ellipse((cx - 11, cy - 11, cx + 11, cy + 11), outline=(85, 215, 255, 220), width=2)
                     overlay.line((cx - 17, cy, cx + 17, cy), fill=(85, 215, 255, 150), width=1)
                     overlay.line((cx, cy - 17, cx, cy + 17), fill=(85, 215, 255, 150), width=1)
-        upscale = Image.Resampling.NEAREST if bool(settings.get("fast_upscale", False)) else Image.Resampling.BILINEAR
+        if high_detail and not motion_mode:
+            upscale = Image.Resampling.LANCZOS
+        else:
+            upscale = (Image.Resampling.NEAREST if bool(settings.get("fast_upscale", False))
+                       else Image.Resampling.BILINEAR)
         return base.resize((max(1, width), max(1, height)), upscale)
 
     def realtime_settings(self) -> dict[str, object]:
         colors = [(float(position), self._hex_rgb_unit(color)) for position, color in sorted(self.colormap)]
+        reference = self.realtime_log_reference
+        color_low = 2.0 if self.web_parity_var.get() else self.color_low_var.get()
+        color_high = 98.0 if self.web_parity_var.get() else self.color_high_var.get()
+        if reference is not None and len(reference):
+            last = len(reference) - 1
+            low_index = max(0, min(last, int(math.floor(last * color_low / 100.0))))
+            high_index = max(low_index, min(last, int(math.ceil(last * color_high / 100.0))))
+            density_lmin, density_lmax = float(reference[low_index]), float(reference[high_index])
+            if density_lmax - density_lmin < 1e-9:
+                density_lmax = density_lmin + 1.0
+        else:
+            density_lmin, density_lmax = 0.0, 1.0
         return {
             "fov": self.cam_fov_var.get(), "roll": self.cam_roll_var.get(),
             "viewrange": self.view_var.get(), "iso": self.iso_var.get(),
@@ -1438,27 +1706,35 @@ class RenderWindow:
             "alpha_y0": self.alpha_y0_var.get(), "alpha_y1": self.alpha_y1_var.get(),
             "alpha_y2": self.alpha_y2_var.get(), "alpha_y3": self.alpha_y3_var.get(),
             "continuous": self.canonical_option(self.mode_var.get()) == "连续结构", "colors": colors,
+            "high_detail": self.canonical_option(self.record_mode_var.get()) == "自由操作",
+            "web_parity": self.web_parity_var.get(),
+            "density_mean": self.realtime_density_mean,
+            "density_lmin": density_lmin, "density_lmax": density_lmax,
+            "source_particle_count": max(len(self.realtime_points) if self.realtime_points is not None else 0,
+                                         self.realtime_source_count),
             "halo_marker": self.halo_marker_var.get(),
             "halo": (self.halo_x_var.get(), self.halo_y_var.get(), self.halo_z_var.get()),
             "preview_width_cap": self.realtime_preview_width_cap(),
         }
 
     @staticmethod
-    def adaptive_preview_profile(base_width_cap: int, quality: float, interactive: bool) -> dict[str, object]:
-        """Keep full realtime resolution/particles during camera motion."""
-        _ = quality
+    def adaptive_preview_profile(base_width_cap: int, quality: float, interactive: bool,
+                                 high_detail: bool = False) -> dict[str, object]:
+        """Use one visual and computational profile during and after motion."""
+        del quality, interactive
+        width_cap = (min(1440, int(round(base_width_cap * (4.0 / 3.0))))
+                     if high_detail else int(base_width_cap))
+        point_budget = 750_000 if high_detail else 300_000
         return {
-            "preview_width_cap": int(base_width_cap),
-            "point_budget": 120_000,
-            # Motion mode only restrains blur; it does not switch to the cheap
-            # effect path or reduce any geometry/image quality setting.
+            "preview_width_cap": width_cap,
+            "point_budget": point_budget,
             "fast_mode": False,
-            "motion_mode": bool(interactive),
+            "motion_mode": False,
             "fast_upscale": False,
         }
 
     def mark_preview_interaction(self) -> None:
-        """Keep low-latency LOD active while input is moving, then refine once."""
+        """Track interaction for the HUD without switching preview quality."""
         self.realtime_interacting_until = time.monotonic() + .18
         if self.realtime_settle_timer:
             self.root.after_cancel(self.realtime_settle_timer)
@@ -1500,6 +1776,109 @@ class RenderWindow:
         self.preview_btn.configure(state="normal")
         self.state.place_forget()
 
+    def _show_gpu_surface(self, visible: bool) -> None:
+        if visible:
+            self.gpu_surface.place(x=0, y=0, relwidth=1.0, relheight=1.0)
+            # The OpenGL surface is a sibling, not a copied Tk image. Keep the
+            # lightweight status and interaction labels above it.
+            for overlay in (self.preview_hud, self.preview_badge, self.state,
+                            self.interaction_hint, self.gpu_controller_overlay):
+                try:
+                    overlay.lift()
+                except tk.TclError:
+                    pass
+            self.draw_gamepad_overlay()
+        else:
+            self.gpu_surface.place_forget()
+            self.gpu_controller_overlay.place_forget()
+
+    def _gpu_preview_allowed(self) -> bool:
+        # Diagnostic overlays are deliberately kept on the mature CPU path.
+        # They are opt-in and do not affect the normal high-throughput GPU
+        # structure preview; disabling them switches back to GPU immediately.
+        return not (bool(self.box_wireframe_var.get()) or bool(self.halo_marker_var.get()))
+
+    def _ensure_gpu_preview(self) -> bool:
+        if self.gpu_preview is not None:
+            return True
+        if self.gpu_preview_failed or self.closing:
+            return False
+        try:
+            self._show_gpu_surface(True)
+            self.root.update_idletasks()
+            self.gpu_preview = GpuRealtimePreview(self.gpu_surface)
+            return True
+        except (GpuPreviewError, OSError, tk.TclError) as exc:
+            self.gpu_preview_failed = True
+            self._show_gpu_surface(False)
+            self.append(f"GPU 实时预览初始化失败，使用 CPU 回退：{exc}")
+            return False
+
+    def _schedule_gpu_preview(self, delay: int = 0) -> None:
+        if self.gpu_preview_timer is None and not self.closing:
+            self.gpu_preview_timer = self.root.after(max(0, int(delay)), self._gpu_preview_tick)
+
+    def _gpu_preview_tick(self) -> None:
+        self.gpu_preview_timer = None
+        if self.closing:
+            return
+        if (self.preview_kind != "realtime" or self.mode == "render" or
+                not self._gpu_preview_allowed() or
+                not self._ensure_gpu_preview()):
+            self._show_gpu_surface(False)
+            if (self.preview_kind == "realtime" and self.mode != "render" and
+                    not self.realtime_worker_active):
+                self.realtime_pending = True
+                self._launch_realtime_worker()
+            return
+        points, density = self.realtime_points, self.realtime_density
+        if points is None or density is None:
+            self._schedule_gpu_preview(16)
+            return
+        try:
+            self._show_gpu_surface(True)
+            key = (id(points), id(density), len(points))
+            if key != self.gpu_preview_data_key:
+                self.gpu_preview.upload(points, density, key)
+                self.gpu_preview_data_key = key
+            width = max(2, self.gpu_surface.winfo_width())
+            height = max(2, self.gpu_surface.winfo_height())
+            camera, target = self.camera_values()
+            settings = self.realtime_settings()
+            _path, focuses = self.active_uploaded_camera_lod()
+            elapsed_ms = self.gpu_preview.render(
+                width, height, camera, target, settings,
+                focuses if len(focuses) else None,
+            )
+            presented = time.monotonic()
+            if not self.gpu_preview_started:
+                self.gpu_preview_started = presented
+            self.gpu_preview_frame_count += 1
+            elapsed_present = presented - self.gpu_preview_started
+            if elapsed_present > .1:
+                measured_fps = max(0.0, (self.gpu_preview_frame_count - 1) / elapsed_present)
+                self.gpu_preview_fps = min(float(self.preview_refresh_rate_var.get()), measured_fps)
+            self.gpu_preview_last_present = presented
+            fps = self.gpu_preview_fps or 1000.0 / max(1.0, elapsed_ms)
+            interactive = time.monotonic() < self.realtime_interacting_until
+            self.preview_badge.configure(
+                text=f"GPU REALTIME · {fps:4.0f} FPS · {'MOTION' if interactive else 'REFINED'}",
+                fg="#55d7ff" if fps >= 30 else "#ffb13b",
+            )
+            target_ms = self.preview_refresh_ms()
+            self._schedule_gpu_preview(max(0, target_ms - round(elapsed_ms)))
+        except (GpuPreviewError, OSError, tk.TclError, ValueError) as exc:
+            self.append(f"GPU 实时预览运行失败，使用 CPU 回退：{exc}")
+            try:
+                self.gpu_preview.close()
+            except (GpuPreviewError, OSError):
+                pass
+            self.gpu_preview = None
+            self.gpu_preview_failed = True
+            self._show_gpu_surface(False)
+            self.realtime_pending = True
+            self._launch_realtime_worker()
+
     def request_realtime_preview(self, immediate: bool = False) -> None:
         if self.closing or self.mode == "render" or not hasattr(self, "preview"):
             return
@@ -1507,6 +1886,10 @@ class RenderWindow:
         self.ensure_realtime_data()
         self.preview_kind = "realtime"
         self.realtime_pending = True
+        if self._gpu_preview_allowed() and self._ensure_gpu_preview():
+            self.realtime_pending = False
+            self._schedule_gpu_preview(0 if immediate else self.preview_refresh_ms())
+            return
         if not self.realtime_worker_active and not self.realtime_timer:
             elapsed_ms = (time.monotonic() - self.realtime_last_launch) * 1000.0
             delay = 0 if immediate else max(0, self.preview_refresh_ms() - round(elapsed_ms))
@@ -1514,6 +1897,10 @@ class RenderWindow:
 
     def _launch_realtime_worker(self) -> None:
         self.realtime_timer = None
+        if self._gpu_preview_allowed() and self._ensure_gpu_preview():
+            self.realtime_pending = False
+            self._schedule_gpu_preview()
+            return
         if self.realtime_worker_active:
             self.realtime_pending = True
             return
@@ -1528,7 +1915,8 @@ class RenderWindow:
         settings = self.realtime_settings()
         interactive = time.monotonic() < self.realtime_interacting_until
         settings.update(self.adaptive_preview_profile(int(settings["preview_width_cap"]),
-                                                      self.realtime_quality, interactive))
+                                                      self.realtime_quality, interactive,
+                                                      bool(settings.get("high_detail", False))))
         self.realtime_worker_active = True
         self.realtime_last_launch = time.monotonic()
 
@@ -1670,6 +2058,18 @@ class RenderWindow:
         return BUTTON_CODES.get(name, BUTTON_CODES[defaults[action]])
 
     @staticmethod
+    def gamepad_roll_axis(buttons: int, roll_left: int, roll_right: int) -> float:
+        """Resolve roll from the composed mask, including remapped triggers."""
+        return ((1.0 if buttons & roll_right else 0.0) -
+                (1.0 if buttons & roll_left else 0.0))
+
+    @staticmethod
+    def wrap_camera_roll(value: float) -> float:
+        """Keep shoulder-button rolling cyclic instead of sticking at 180 degrees."""
+        wrapped = (float(value) + 180.0) % 360.0 - 180.0
+        return 180.0 if abs(wrapped + 180.0) < 1e-9 and value > 0 else wrapped
+
+    @staticmethod
     def trigger_value(raw_value: int, deadzone: float) -> float:
         value = max(0.0, min(1.0, int(raw_value) / 255.0))
         dead = max(0.0, min(.8, float(deadzone)))
@@ -1727,7 +2127,7 @@ class RenderWindow:
         released = self.gamepad_buttons & ~buttons
         self.handle_gamepad_buttons(pressed, released, buttons, now)
         if not self.gamepad_hud_open and not self.position_menu_open and self.mode != "render":
-            self.apply_gamepad_camera(pad, dt)
+            self.apply_gamepad_camera(pad, dt, buttons)
         if self.path_recording:
             self.record_camera_sample()
         self.gamepad_buttons = buttons
@@ -1749,10 +2149,11 @@ class RenderWindow:
             self.pulse_gamepad()
             self.draw_gamepad_overlay()
             return
+        repeated_pressed = pressed | self.gamepad_dpad_repeat(pressed, buttons, now)
         if self.position_menu_open:
-            if pressed & XINPUT_DPAD_UP:
+            if repeated_pressed & XINPUT_DPAD_UP:
                 self.position_menu_index = max(0, self.position_menu_index - 1)
-            if pressed & XINPUT_DPAD_DOWN:
+            if repeated_pressed & XINPUT_DPAD_DOWN:
                 self.position_menu_index = min(max(0, len(self.saved_positions) - 1), self.position_menu_index + 1)
             if pressed & snapshot and self.saved_positions:
                 self.restore_saved_position(self.position_menu_index)
@@ -1763,7 +2164,7 @@ class RenderWindow:
             self.draw_gamepad_overlay()
             return
         if self.gamepad_hud_open:
-            self.handle_hud_buttons(pressed)
+            self.handle_hud_buttons(repeated_pressed)
             return
         if pressed & snapshot:
             self.export_gamepad_snapshot()
@@ -1787,6 +2188,36 @@ class RenderWindow:
             if not self.gamepad_b_menu_opened:
                 self.restore_previous_position()
             self.gamepad_b_pressed_at = 0.0
+
+    def gamepad_dpad_repeat(self, pressed: int, buttons: int, now: float) -> int:
+        """Return held D-pad directions after a short delay, like a game UI.
+
+        The first value change still happens on the physical edge in
+        ``pressed``.  A hold begins repeating after 330 ms, then accelerates
+        from roughly 11 to 25 changes per second without accumulating events
+        after the direction is released.
+        """
+        dpad_mask = XINPUT_DPAD_UP | XINPUT_DPAD_DOWN | XINPUT_DPAD_LEFT | XINPUT_DPAD_RIGHT
+        held = buttons & dpad_mask
+        edge = pressed & dpad_mask
+        if not held:
+            self.gamepad_dpad_repeat_mask = 0
+            self.gamepad_dpad_repeat_started = 0.0
+            self.gamepad_dpad_repeat_last = 0.0
+            return 0
+        if edge or held != self.gamepad_dpad_repeat_mask:
+            self.gamepad_dpad_repeat_mask = held
+            self.gamepad_dpad_repeat_started = now
+            self.gamepad_dpad_repeat_last = now
+            return 0
+        held_for = now - self.gamepad_dpad_repeat_started
+        if held_for < .33:
+            return 0
+        interval = .09 if held_for < 1.0 else (.06 if held_for < 2.0 else .04)
+        if now - self.gamepad_dpad_repeat_last < interval:
+            return 0
+        self.gamepad_dpad_repeat_last = now
+        return held
 
     def hud_items(self) -> list[tuple[str, tk.Variable, object]]:
         return [
@@ -1852,7 +2283,8 @@ class RenderWindow:
             self.apply_preview_fullscreen()
         self.draw_gamepad_overlay()
 
-    def apply_gamepad_camera(self, pad: XInputGamepad, dt: float) -> None:
+    def apply_gamepad_camera(self, pad: XInputGamepad, dt: float,
+                             buttons: int | None = None) -> None:
         curve = self.gamepad_response_curve_var.get()
         lx, ly = self.gamepad_stick(pad.sThumbLX, pad.sThumbLY,
                                     self.gamepad_left_deadzone_var.get(), curve)
@@ -1865,8 +2297,12 @@ class RenderWindow:
         trigger_deadzone = self.gamepad_trigger_deadzone_var.get()
         vertical = (self.trigger_value(pad.bRightTrigger, trigger_deadzone) -
                     self.trigger_value(pad.bLeftTrigger, trigger_deadzone))
-        roll_axis = ((1.0 if pad.wButtons & self.binding_code("roll_right") else 0.0) -
-                     (1.0 if pad.wButtons & self.binding_code("roll_left") else 0.0))
+        if buttons is None:
+            buttons = int(pad.wButtons)
+            if pad.bLeftTrigger >= 140: buttons |= XINPUT_LT_VIRTUAL
+            if pad.bRightTrigger >= 140: buttons |= XINPUT_RT_VIRTUAL
+        roll_axis = self.gamepad_roll_axis(
+            buttons, self.binding_code("roll_left"), self.binding_code("roll_right"))
         if max(abs(lx), abs(ly), abs(rx), abs(ry), abs(vertical), abs(roll_axis)) < .015:
             return
         if self.mode == "preview":
@@ -1890,7 +2326,8 @@ class RenderWindow:
         shift = (shift[0], shift[1] + vertical * move_speed, shift[2])
         moved_camera = tuple(camera[index] + shift[index] for index in range(3))
         moved_target = tuple(moved_camera[index] + forward[index] * look_distance for index in range(3))
-        self.cam_roll_var.set(max(-180.0, min(180.0, self.cam_roll_var.get() + roll_axis * 58.0 * dt)))
+        self.cam_roll_var.set(self.wrap_camera_roll(
+            self.cam_roll_var.get() + roll_axis * 58.0 * look_sensitivity * dt))
         self.set_camera_values(moved_camera, moved_target, False)
         self.interactive_camera_changed()
 
@@ -1931,7 +2368,7 @@ class RenderWindow:
         if enabled:
             self.side_shell.pack_forget()
             self.timeline_panel.pack_forget(); self.progress_panel.pack_forget(); self.bottom_panel.pack_forget()
-            self.preview.focus_set()
+            (self.gpu_surface if self.gpu_preview is not None else self.preview).focus_set()
         else:
             self.side_shell.pack(side="right", fill="y")
             self.timeline_panel.pack(fill="x")
@@ -1948,7 +2385,7 @@ class RenderWindow:
     def realtime_preview_width_cap(self) -> int:
         value = self.fullscreen_resolution_var.get()
         width = int(value.split("x", 1)[0]) if re.fullmatch(r"\d+x\d+", value) else 1920
-        return {1280: 640, 1920: 760, 2560: 900, 3840: 1080}.get(width, 760)
+        return {1280: 720, 1920: 1080, 2560: 1280, 3840: 1440}.get(width, 1080)
 
     def preview_refresh_ms(self) -> int:
         try:
@@ -1961,11 +2398,25 @@ class RenderWindow:
         if not hasattr(self, "preview"):
             return
         self.preview.delete("controller_overlay")
+        self.gpu_controller_overlay.place_forget()
         width, height = self.preview.winfo_width(), self.preview.winfo_height()
         if self.gamepad_hud_open:
+            items = self.hud_items()
+            if self.gpu_preview is not None and self.gpu_surface.winfo_ismapped():
+                lines = ["RIOptiX  ·  HUD", ""]
+                for index, (label, variable, _spec) in enumerate(items):
+                    value = variable.get()
+                    if isinstance(value, float):
+                        value = f"{value:.2f}".rstrip("0").rstrip(".")
+                    selected = index == self.gamepad_hud_index
+                    marker = "  ◀ EDIT ▶" if selected and self.gamepad_hud_editing else ""
+                    lines.append(f"{'▶' if selected else ' '} {self.translate_text(label):<14} {value}{marker}")
+                self.gpu_controller_overlay.configure(text="\n".join(lines),
+                                                      highlightbackground="#2d526f")
+                self.gpu_controller_overlay.place(relx=1.0, x=-24, y=70, anchor="ne")
+                self.gpu_controller_overlay.lift()
             panel_width = min(410, max(320, width // 3))
             left, top, right = width - panel_width - 24, 70, width - 24
-            items = self.hud_items()
             row_height = max(22, min(34, (height - top - 88) // max(1, len(items))))
             bottom = min(height - 24, top + 54 + len(items) * row_height)
             self.preview.create_rectangle(left, top, right, bottom, fill="#07101a", outline="#2d526f",
@@ -1985,6 +2436,19 @@ class RenderWindow:
                 self.preview.create_text(right - 20, y + 9, anchor="e", text=f"{value}{marker}", fill="#ffb13b",
                                          font=("Consolas", 9 if row_height < 30 else 10), tags="controller_overlay")
         elif self.position_menu_open:
+            if self.gpu_preview is not None and self.gpu_surface.winfo_ismapped():
+                lines = ["已保存位置  ·  A 确认 / B 退出", ""]
+                if not self.saved_positions:
+                    lines.append("还没有保存的位置")
+                for index, saved in enumerate(self.saved_positions):
+                    camera = saved["camera"]
+                    lines.append(
+                        f"{'▶' if index == self.position_menu_index else ' '} {index + 1}   "
+                        f"X {camera[0]:.0f}   Y {camera[1]:.0f}   Z {camera[2]:.0f}")
+                self.gpu_controller_overlay.configure(text="\n".join(lines),
+                                                      highlightbackground="#ff9500")
+                self.gpu_controller_overlay.place(relx=.5, rely=.5, anchor="center")
+                self.gpu_controller_overlay.lift()
             left, top, right = max(30, width // 2 - 260), max(60, height // 2 - 150), min(width - 30, width // 2 + 260)
             bottom = top + 95 + max(1, len(self.saved_positions)) * 42
             self.preview.create_rectangle(left, top, right, bottom, fill="#07101a", outline="#ff9500",
@@ -2005,7 +2469,8 @@ class RenderWindow:
         self.preview.tag_raise("controller_overlay")
 
     def export_gamepad_snapshot(self) -> None:
-        if self.preview_source is None:
+        image = self.current_preview_image()
+        if image is None:
             return
         camera, _target = self.camera_values()
         folder = Path(self.export_dir_var.get()) if self.export_dir_var.get().strip() else Path.home() / "Pictures" / "RIOptiX"
@@ -2014,7 +2479,7 @@ class RenderWindow:
         name = f"RIOptiX_x{camera[0]:.0f}_y{camera[1]:.0f}_z{camera[2]:.0f}_{stamp}.png"
         destination = folder / name
         try:
-            self.preview_source.save(destination, format="PNG")
+            image.save(destination, format="PNG")
             self.export_dir_var.set(str(folder))
             self.show_render_state(f"PNG 已保存 · {name}", "#77e6a0")
             self.root.after(1800, lambda: self.state.place_forget() if self.mode == "idle" else None)
@@ -2269,14 +2734,13 @@ class RenderWindow:
     def apply_session_selection(self, mode: str, csv_path: str, data_path: str,
                                 output_path: str, refresh: bool) -> None:
         self.stop(silent=True)
+        self.invalidate_preview_cache(reload_particles=True)
         self.record_mode_var.set(self.localized_option(mode))
         self.camera_override = mode == "自由操作"
         self.csv_var.set(csv_path if mode == "关键帧文件" else "")
         self.data_var.set(data_path)
         self.output_var.set(output_path)
         self.sync_paths()
-        self.realtime_source = None
-        self.realtime_points = self.realtime_density = None
         if mode != "关键帧文件":
             end = max(1, int(round((self.video_duration_seconds(False) or 30.0) * max(1, self.fps_var.get()))))
             self.frame_var.set(0); self.timeline_slider.low = 0; self.timeline_slider.high = end
@@ -2494,6 +2958,7 @@ class RenderWindow:
         except (OSError, ValueError) as exc:
             messagebox.showerror("相机 CSV 无效", str(exc)); return
         self.stop(silent=True)
+        self.invalidate_preview_cache(reload_particles=True)
         self.record_mode_var.set(self.localized_option("关键帧文件"))
         self.csv_path = Path(selected); self.csv_var.set(str(self.csv_path))
         self.load_frame_range()
@@ -2516,8 +2981,7 @@ class RenderWindow:
                 messagebox.showerror("粒子数据无法识别", str(exc)); return
             self.stop(silent=True)
             self.data_var.set(selected); self.sync_paths()
-            self.realtime_source = None
-            self.realtime_points = self.realtime_density = None
+            self.invalidate_preview_cache(reload_particles=True)
             self.append(f"粒子表头识别成功：{schema.description}")
             self.remember_current_session()
             self.request_realtime_preview(immediate=True)
@@ -2553,7 +3017,8 @@ class RenderWindow:
             self.export_frames_var.set(False)
 
     def export_current_frame(self) -> None:
-        if self.preview_source is None:
+        image = self.current_preview_image()
+        if image is None:
             messagebox.showinfo("还没有画面", "请先预览或开始渲染，生成当前帧后再导出。")
             return
         selected = filedialog.asksaveasfilename(
@@ -2565,16 +3030,47 @@ class RenderWindow:
         destination = Path(selected)
         destination.parent.mkdir(parents=True, exist_ok=True)
         try:
-            self.preview_source.save(destination)
+            image.save(destination)
             self.export_dir_var.set(str(destination.parent))
         except OSError as exc:
             messagebox.showerror("导出失败", str(exc))
+
+    def current_preview_image(self) -> Image.Image | None:
+        """Capture the visible GPU framebuffer or return the native/CPU frame."""
+        if self.preview_kind == "realtime" and self.gpu_preview is not None:
+            try:
+                captured = self.gpu_preview.capture()
+                if captured is not None:
+                    return captured
+            except (GpuPreviewError, OSError):
+                pass
+        return self.preview_source
 
     def sync_paths(self) -> None:
         csv_text, data_text, output_text = (self.csv_var.get().strip(), self.data_var.get().strip(), self.output_var.get().strip())
         self.csv_path = Path(csv_text) if csv_text else None
         self.data_path = Path(data_text) if data_text else None
         self.output_path = Path(output_text) if output_text else None
+
+    def invalidate_preview_cache(self, reload_particles: bool = False) -> None:
+        """Discard only generated preview state after session inputs change."""
+        for generated in (PREVIEW, PREVIEW_NEXT, PREVIEW_CSV, EFFECTIVE_CSV):
+            try:
+                generated.unlink(missing_ok=True)
+            except OSError:
+                pass
+        self.preview_mtime = 0
+        self.preview_source = None
+        self.preview_kind = "realtime"
+        if reload_particles:
+            self.camera_lod_key = None
+            self.camera_lod_points = np.empty((0, 3), dtype=np.float32)
+            self.camera_lod_focuses = np.empty((0, 3), dtype=np.float32)
+            self.realtime_source = None
+            self.realtime_points = self.realtime_density = None
+            self.realtime_log_reference = None
+            self.realtime_density_mean = 1.0
+            self.realtime_source_count = 0
 
     def camera_source_ready(self) -> bool:
         return self.canonical_option(self.record_mode_var.get()) != "关键帧文件" or bool(self.csv_path)
@@ -2747,21 +3243,48 @@ class RenderWindow:
         return EFFECTIVE_CSV
 
     @staticmethod
-    def camera_path(path: Path) -> tuple[list[tuple[float, float, float]], tuple[float, float, float] | None]:
+    def camera_path(path: Path) -> tuple[np.ndarray, np.ndarray]:
+        """Parse a genuine camera path and the halo(s) it is looking at.
+
+        Explicit halox/y/z columns have priority.  When they are absent, an
+        explicit tx/ty/tz look-at target is the only safe focus inference.  We
+        intentionally do not invent a centre when neither is available.
+        """
         points: list[tuple[float, float, float]] = []
-        halo = None
+        halo_points: list[tuple[float, float, float]] = []
+        target_points: list[tuple[float, float, float]] = []
+
+        def finite_triple(row: dict[str, str], keys: tuple[str, str, str]) -> tuple[float, float, float]:
+            values = tuple(float(row[key]) for key in keys)
+            if not all(math.isfinite(value) for value in values):
+                raise ValueError("non-finite camera coordinate")
+            return values
+
         with path.open("r", encoding="utf-8-sig", newline="") as source:
             for row in csv.DictReader(source):
                 try:
-                    points.append(tuple(float(row[key]) for key in ("x", "y", "z")))
-                    if halo is None:
-                        halo = tuple(float(row[key]) for key in ("halox", "haloy", "haloz"))
+                    points.append(finite_triple(row, ("x", "y", "z")))
                 except (KeyError, TypeError, ValueError):
                     continue
-        return points, halo
+                try:
+                    halo_points.append(finite_triple(row, ("halox", "haloy", "haloz")))
+                except (KeyError, TypeError, ValueError):
+                    pass
+                try:
+                    target_points.append(finite_triple(row, ("tx", "ty", "tz")))
+                except (KeyError, TypeError, ValueError):
+                    pass
+        if len(points) < 2:
+            empty = np.empty((0, 3), dtype=np.float32)
+            return empty, empty
+        focuses = halo_points if halo_points else target_points
+        return (np.asarray(points, dtype=np.float32).reshape(-1, 3),
+                np.asarray(focuses, dtype=np.float32).reshape(-1, 3)
+                if focuses else np.empty((0, 3), dtype=np.float32))
 
     def runtime_data(self, source: Path, script: Path, sample: float, delta: float,
-                     token: int) -> Path:
+                     token: int, camera_points: np.ndarray | None = None,
+                     focus_points: np.ndarray | None = None) -> Path:
         def report(percent: float, label: str) -> None:
             self.events.put((token, f"__CACHE__{percent:.3f}\t{label}"))
         imported = prepare_particle_source(
@@ -2770,10 +3293,14 @@ class RenderWindow:
         )
         if imported.stat().st_size <= 1_000_000_000:
             return imported
-        points, halo = self.camera_path(script)
+        # Only an explicitly uploaded and successfully parsed camera CSV may
+        # create path/focus-biased sampling.  Generated free/preset scripts do
+        # not silently inherit the GUI's historical halo coordinates.
         return prepare_particle_cache(
             imported, PARTICLE_CACHE, sample, delta,
-            lambda percent, label: report(15.0 + percent * .85, label), points, halo,
+            lambda percent, label: report(15.0 + percent * .85, label),
+            camera_points=camera_points if camera_points is not None and len(camera_points) else None,
+            focus_points=focus_points if focus_points is not None and len(focus_points) else None,
         )
 
     def write_preview_csv(self) -> Path:
@@ -2916,9 +3443,12 @@ class RenderWindow:
         self.mode = "preview"
         self.preview_badge.configure(text=f"{self.backend_var.get().upper()} · PREPARING", fg="#ffb13b")
         source, sample, delta = self.data_path, self.sample_var.get(), self.delta_var.get()
+        lod_points, lod_focuses = self.active_uploaded_camera_lod()
+        lod_points, lod_focuses = lod_points.copy(), lod_focuses.copy()
         def prepare() -> None:
             try:
-                runtime = self.runtime_data(source, script, sample, delta, token)
+                runtime = self.runtime_data(source, script, sample, delta, token,
+                                            lod_points, lod_focuses)
                 self.events.put((token, f"__PREVIEW_READY__{runtime}\t{script}\t{output}"))
             except Exception as exc:
                 self.events.put((token, f"预览准备失败：{exc}")); self.events.put((token, "__EXIT__1"))
@@ -2946,11 +3476,14 @@ class RenderWindow:
         resolution, fps, backend = self.resolution_var.get(), self.fps_var.get(), self.backend_var.get()
         hdr = self.dynamic_range_var.get().startswith("HDR10")
         source, sample, delta = self.data_path, self.sample_var.get(), self.delta_var.get()
+        lod_points, lod_focuses = self.active_uploaded_camera_lod()
+        lod_points, lod_focuses = lod_points.copy(), lod_focuses.copy()
         export_frames = self.export_frames_var.get()
         export_dir = Path(self.export_dir_var.get())
         threading.Thread(target=self.render_chunks, args=(token, effective, output, resolution, fps, backend,
                                                           source, sample, delta, hdr, export_frames,
-                                                          export_dir, duration_seconds), daemon=True).start()
+                                                          export_dir, duration_seconds,
+                                                          lod_points, lod_focuses), daemon=True).start()
         self.start_btn.configure(state="disabled")
         self.pause_btn.configure(state="normal", text="暂停渲染")
         self.stop_btn.configure(state="normal")
@@ -2960,11 +3493,13 @@ class RenderWindow:
 
     def render_chunks(self, token: int, effective: Path, output: Path, resolution: str, fps: int, backend: str,
                       source: Path, sample: float, delta: float, hdr: bool,
-                      export_frames: bool, export_dir: Path, duration_seconds: float) -> None:
+                      export_frames: bool, export_dir: Path, duration_seconds: float,
+                      lod_points: np.ndarray, lod_focuses: np.ndarray) -> None:
         """Render resumable short clips so legacy GPU builds expose real progress and live frames."""
         job: Path | None = None
         try:
-            runtime_data = self.runtime_data(source, effective, sample, delta, token)
+            runtime_data = self.runtime_data(source, effective, sample, delta, token,
+                                             lod_points, lod_focuses)
             fields, rows, numeric = self.load_effective_table(effective)
             source_frames = [float(row["frame"]) for row in rows]
             source_start, source_end = min(source_frames), max(source_frames)
@@ -3311,10 +3846,17 @@ class RenderWindow:
                 self.realtime_last_presented_token = token
                 presented = time.monotonic()
                 if self.realtime_last_present:
+                    present_gap = presented - self.realtime_last_present
                     instant_fps = min(1000.0 / max(1, self.preview_refresh_ms()),
-                                      1.0 / max(1e-4, presented - self.realtime_last_present))
-                    self.realtime_display_fps = (instant_fps if self.realtime_display_fps <= 0 else
-                                                 self.realtime_display_fps * .78 + instant_fps * .22)
+                                      1.0 / max(1e-4, present_gap))
+                    # A stationary cached frame is intentionally not rendered
+                    # repeatedly.  Do not count that idle gap as a motion-frame
+                    # slowdown when the next drag begins.
+                    if present_gap > max(.35, self.realtime_frame_ms * .004):
+                        self.realtime_display_fps = 1000.0 / max(1.0, elapsed_ms)
+                    else:
+                        self.realtime_display_fps = (instant_fps if self.realtime_display_fps <= 0 else
+                                                     self.realtime_display_fps * .78 + instant_fps * .22)
                 self.realtime_last_present = presented
                 self.preview_source = image
                 display_started = time.perf_counter()
@@ -3323,7 +3865,7 @@ class RenderWindow:
                                             (time.perf_counter() - display_started) * 1000.0 * .20)
                 if interactive:
                     self.realtime_interactive_fps = self.realtime_display_fps
-                label = "MOTION · FULL QUALITY" if interactive else "REFINED"
+                label = "MOTION · MATCHED" if interactive else "REFINED"
                 fps = self.realtime_display_fps or (1000.0 / max(1.0, elapsed_ms))
                 self.preview_badge.configure(
                     text=f"REALTIME · {fps:4.0f} FPS · {label}",
@@ -3357,6 +3899,7 @@ class RenderWindow:
                 self.preview_source = source.convert("RGB").copy()
             self.preview_mtime = mtime
             self.preview_kind = "native"
+            self._show_gpu_surface(False)
             self.preview_badge.configure(text=f"{self.backend_var.get().upper()} · NATIVE", fg="#ffb13b")
             self.draw_preview_image()
         except (FileNotFoundError, OSError, tk.TclError):
@@ -3372,6 +3915,7 @@ class RenderWindow:
         self.preview_resize_timer = None
         if not self.preview_source:
             return
+        self._show_gpu_surface(False)
         width = max(1, self.preview.winfo_width())
         height = max(1, self.preview.winfo_height())
         source_width, source_height = self.preview_source.size
@@ -3390,7 +3934,8 @@ class RenderWindow:
         self.draw_gamepad_overlay()
 
     def close(self) -> None:
-        for timer in (self.realtime_timer, self.realtime_settle_timer, self.preview_resize_timer):
+        for timer in (self.realtime_timer, self.realtime_settle_timer, self.preview_resize_timer,
+                      self.gpu_preview_timer):
             if timer:
                 try:
                     self.root.after_cancel(timer)
@@ -3401,6 +3946,9 @@ class RenderWindow:
         self.save_controller_config()
         self.stop_gamepad_vibration()
         self.closing = True
+        if self.gpu_preview is not None:
+            self.gpu_preview.close()
+            self.gpu_preview = None
         self.stop(silent=True)
         self.cleanup_temporary_videos()
         self.root.destroy()

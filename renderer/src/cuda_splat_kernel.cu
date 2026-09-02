@@ -45,9 +45,9 @@ __device__ inline float pixelCoverage(const float4* fb, int x, int y, const Spla
 }
 __device__ inline float3 toneMap(float3 c, float compression){
     const float k = fmaxf(.1f, compression);
-    return make_float3(1.f-__expf(-fmaxf(0.f,c.x)/k),
-                       1.f-__expf(-fmaxf(0.f,c.y)/k),
-                       1.f-__expf(-fmaxf(0.f,c.z)/k));
+    const float shoulder = 1.1f*k;
+    c.x=fmaxf(0.f,c.x);c.y=fmaxf(0.f,c.y);c.z=fmaxf(0.f,c.z);
+    return make_float3(c.x/(c.x+shoulder),c.y/(c.y+shoulder),c.z/(c.z+shoulder));
 }
 __device__ inline float3 webToneMap(float3 c, float compression){
     const float k=fmaxf(.1f,compression), gain=1.45f;
@@ -99,7 +99,7 @@ __global__ void splatKernel(const float* __restrict__ pos,
 
     // point size (pixels), matches the web page
     float base  = p.mode ? p.structSize : p.ptSize;
-    float maxPx = p.mode ? 60.f : 14.f;
+    float maxPx = p.mode ? (p.webParity ? 60.f : 12.f) : 14.f;
     float size  = fminf(fmaxf(base * (p.uSizeRef / depth), 0.5f), maxPx);
     if (p.mode && !p.webParity) size = fminf(maxPx, size * (1.f + .08f*p.farGlow));
     float radius = size * 0.5f;
@@ -110,7 +110,17 @@ __global__ void splatKernel(const float* __restrict__ pos,
     float b = p.brightFloor + (1.f - p.brightFloor) * att;
 
     float3 rgb = make_float3(col[i*3]*b*p.exposure, col[i*3+1]*b*p.exposure, col[i*3+2]*b*p.exposure);
-    float a = baseAlpha * p.opacity;
+    // The interactive renderer resolves the nearest periodic image, whereas
+    // final video keeps every requested tile.  At long range those tiles lie
+    // on the same sight lines and must describe one periodic density field,
+    // not multiply its radiance by 5*5*3.  Fade in energy normalisation only
+    // as the view opens beyond the near-halo volume so close-up opacity is
+    // unchanged and the distant palette stays as dark blue/cyan/white as the
+    // realtime viewport.
+    const float tileCount = fmaxf(1.f, (float)(p.tileX * p.tileY * p.tileZ));
+    const float periodicView = smoothstep01(clamp01((p.viewRange - 300.f) / 570.f));
+    const float periodicEnergy = 1.f / (1.f + (tileCount - 1.f) * periodicView);
+    float a = baseAlpha * p.opacity * periodicEnergy;
 
     int x0 = max(0, (int)floorf(px - radius));
     int x1 = min(p.W - 1, (int)ceilf(px + radius));
@@ -185,7 +195,7 @@ __global__ void finalizeKernel(const float4* __restrict__ fb,
                 // single-pixel samples that have no local coverage support.
                 const float edgeDelta = fabsf(luma(center)-luma(fillColor));
                 const float edgeGuard = 1.f/(1.f+3.5f*edgeDelta);
-                const float smoothMix = farSmooth*(.10f+.32f*surrounded)*(.45f+.55f*edgeGuard);
+                const float smoothMix = farSmooth*(.05f+.12f*surrounded)*(.45f+.55f*edgeGuard);
                 center.x += (fillColor.x-center.x)*smoothMix;
                 center.y += (fillColor.y-center.y)*smoothMix;
                 center.z += (fillColor.z-center.z)*smoothMix;
@@ -202,8 +212,8 @@ __global__ void finalizeKernel(const float4* __restrict__ fb,
     // wider halo, so this pass needs no temporal history or extra framebuffer.
     float3 volumeFog = make_float3(0,0,0); float fogCoverage = 0.f; float fogWeight = 0.f;
     if (farSmooth > 1e-4f) {
-        const int fogRadius=farSmooth>.65f?5:4;
-        const float fogSigma=1.55f+.45f*farSmooth;
+        const int fogRadius=farSmooth>.65f?3:2;
+        const float fogSigma=.85f+.25f*farSmooth;
         const float invTwoSigma2=.5f/(fogSigma*fogSigma);
         #pragma unroll
         for (int oy=-5; oy<=5; ++oy) {
@@ -225,18 +235,19 @@ __global__ void finalizeKernel(const float4* __restrict__ fb,
         const float centerCoverage = pixelCoverage(fb,x,y,p);
         const float fogSupport = smoothstep01(clamp01((fogCoverage-.003f)/.10f));
         const float coreProtect = smoothstep01(clamp01((centerCoverage-.18f)/.48f));
-        const float cloudMix = farSmooth*(.58f+.34f*(1.f-coreProtect))*(.58f+.42f*fogSupport);
+        const float cloudMix = farSmooth*(.14f+.16f*(1.f-coreProtect))*(.55f+.45f*fogSupport);
         center.x += (volumeFog.x-center.x)*cloudMix;
         center.y += (volumeFog.y-center.y)*cloudMix;
         center.z += (volumeFog.z-center.z)*cloudMix;
     }
-    const int br = max(1, min(8, (int)lrintf(1.f + p.bloomRadius*7.f)));
+    const float bloomRadiusScale=1.f-.35f*farSmooth;
+    const int br = max(1, min(8, (int)lrintf(1.f + p.bloomRadius*7.f*bloomRadiusScale)));
     const int dx[8] = {-1,1,0,0,-1,1,-1,1};
     const int dy[8] = {0,0,-1,1,-1,-1,1,1};
     const int radii[3] = {1, max(1,(br+1)/2), br};
     const float radialWeight[3] = {1.f,.62f,.30f};
     float3 bloom = make_float3(0,0,0); float kernelWeight = 0.f;
-    const float threshold = clamp01(p.bloomThreshold);
+    const float threshold = clamp01(p.bloomThreshold+(p.webParity?0.f:.10f));
     const float centerGate = smoothstep01(clamp01((luma(center)-threshold)/fmaxf(.02f,1.f-threshold)));
     bloom.x=center.x*centerGate*1.35f; bloom.y=center.y*centerGate*1.35f; bloom.z=center.z*centerGate*1.35f;
     kernelWeight=1.35f;
@@ -256,13 +267,13 @@ __global__ void finalizeKernel(const float4* __restrict__ fb,
     bloom.x/=kernelWeight; bloom.y/=kernelWeight; bloom.z/=kernelWeight;
     // At long range, raw thresholded bloom would reveal the individual
     // particles again.  Cross-fade it to the continuous density fog instead.
-    const float fogBloomMix=.72f*farSmooth;
+    const float fogBloomMix=.22f*farSmooth;
     const float fogBloomGain=.72f+.38f*smoothstep01(clamp01(fogCoverage/.07f));
     bloom.x+=(volumeFog.x*fogBloomGain-bloom.x)*fogBloomMix;
     bloom.y+=(volumeFog.y*fogBloomGain-bloom.y)*fogBloomMix;
     bloom.z+=(volumeFog.z*fogBloomGain-bloom.z)*fogBloomMix;
-    const float bloomGain = fmaxf(0.f,p.bloomStrength) * (1.f + p.farGlow);
-    const float fogEmission = .18f*farSmooth*smoothstep01(clamp01(fogCoverage/.08f));
+    const float bloomGain = fmaxf(0.f,p.bloomStrength) * (.65f + .55f*p.farGlow);
+    const float fogEmission = .07f*farSmooth*smoothstep01(clamp01(fogCoverage/.08f));
     float3 merged = make_float3(center.x+bloom.x*bloomGain+volumeFog.x*fogEmission,
                                 center.y+bloom.y*bloomGain+volumeFog.y*fogEmission,
                                 center.z+bloom.z*bloomGain+volumeFog.z*fogEmission);
@@ -274,7 +285,8 @@ __global__ void finalizeKernel(const float4* __restrict__ fb,
         #pragma unroll
         for(int q=0;q<4;++q){ const float3 raw=linearPixel(fb,x+sx[q],y+sy[q],p); const float3 v=p.webParity?webToneMap(raw,p.highlightCompression):toneMap(raw,p.highlightCompression); blur.x+=v.x;blur.y+=v.y;blur.z+=v.z; }
         blur.x*=.25f;blur.y*=.25f;blur.z*=.25f;
-        const float s=fminf(1.5f,p.sharpen)*(1.f-.92f*farSmooth); mapped.x+=s*(mapped.x-blur.x);mapped.y+=s*(mapped.y-blur.y);mapped.z+=s*(mapped.z-blur.z);
+        const float detailSharpen=p.webParity?p.sharpen:fmaxf(.55f,p.sharpen);
+        const float s=fminf(1.5f,detailSharpen)*(1.f-.35f*farSmooth); mapped.x+=s*(mapped.x-blur.x);mapped.y+=s*(mapped.y-blur.y);mapped.z+=s*(mapped.z-blur.z);
     }
     const float r=clamp01(mapped.x), g=clamp01(mapped.y), b=clamp01(mapped.z);
     unsigned char* px = out + (size_t)i * 4;
