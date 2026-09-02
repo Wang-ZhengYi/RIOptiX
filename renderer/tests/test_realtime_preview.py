@@ -61,6 +61,14 @@ assert RenderWindow.gamepad_roll_axis(XINPUT_RB, XINPUT_RB, XINPUT_RB) == 1.0
 assert RenderWindow.gamepad_roll_axis(XINPUT_LB, XINPUT_RB, XINPUT_RB) == -1.0
 assert RenderWindow.gamepad_stick_boost_buttons(False) == (XINPUT_L3, XINPUT_R3)
 assert RenderWindow.gamepad_stick_boost_buttons(True) == (XINPUT_R3, XINPUT_L3)
+# All translation axes are camera-local. At 90 degrees of roll, viewport up
+# points along world -X, so RT must no longer add world +Y.
+local_forward, local_right, local_up = RenderWindow.camera_local_basis((0.0, 0.0, -1.0), 90.0)
+assert np.allclose(local_forward, (0.0, 0.0, -1.0), atol=1e-7)
+assert np.allclose(local_right, (0.0, 1.0, 0.0), atol=1e-7)
+assert np.allclose(local_up, (-1.0, 0.0, 0.0), atol=1e-7)
+assert np.allclose(RenderWindow._rotate_vector((0.0, 0.0, -1.0), (0.0, 1.0, 0.0), -.1),
+                   (np.sin(.1), 0.0, -np.cos(.1)), atol=1e-7)
 assert abs(RenderWindow.wrap_camera_roll(181.0) + 179.0) < 1e-9
 assert abs(RenderWindow.wrap_camera_roll(-181.0) - 179.0) < 1e-9
 

@@ -87,6 +87,7 @@ assert(guiSource.includes("gamepad_roll_axis") && guiSource.includes("wrap_camer
 assert(guiSource.includes('roll_left == roll_right') && guiSource.includes('set("LB")') && guiSource.includes('set("RB")'), "duplicate shoulder roll bindings are not self-healing");
 assert(guiSource.includes("gamepad_stick_boost_buttons") && guiSource.includes("gamepad_look_boost_var") && guiSource.includes("gamepad_move_boost_var"), "stick-click acceleration is missing");
 assert(guiSource.includes("visible == self.gpu_surface_visible") && guiSource.includes("if repeated_pressed:"), "GPU HUD redraw coalescing is missing");
+assert(guiSource.includes("camera_local_basis") && guiSource.includes("up[index] * vertical") && guiSource.includes("_rotate_vector"), "camera-local six-degree-of-freedom controls are missing");
 assert(csvSource.includes("monotoneSlope") && guiSource.includes("monotone_slope"), "time-aware monotone camera interpolation is missing");
 assert(particleCacheSource.includes("proxy /= proxy_mean"), "log-smoothed density contrast is not renormalized");
 assert(guiSource.includes("web_parity_var") && guiSource.includes('"webparity"'), "web-parity CSV/UI control is missing");

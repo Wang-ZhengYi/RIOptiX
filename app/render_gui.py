@@ -1080,6 +1080,35 @@ class RenderWindow:
     def _cross(a: tuple[float, float, float], b: tuple[float, float, float]) -> tuple[float, float, float]:
         return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
 
+    @classmethod
+    def _rotate_vector(cls, vector: tuple[float, float, float],
+                       axis: tuple[float, float, float], angle: float) -> tuple[float, float, float]:
+        """Rotate a direction around a camera-local axis (Rodrigues)."""
+        unit_axis = cls._norm(axis)
+        cosine, sine = math.cos(angle), math.sin(angle)
+        cross = cls._cross(unit_axis, vector)
+        dot = sum(unit_axis[index] * vector[index] for index in range(3))
+        return tuple(vector[index] * cosine + cross[index] * sine +
+                     unit_axis[index] * dot * (1.0 - cosine) for index in range(3))
+
+    @classmethod
+    def camera_local_basis(cls, forward: tuple[float, float, float],
+                           roll_degrees: float) -> tuple[tuple[float, float, float],
+                                                         tuple[float, float, float],
+                                                         tuple[float, float, float]]:
+        """Return forward/right/up exactly as seen in the rolled viewport."""
+        forward = cls._norm(forward)
+        right = cls._cross(forward, (0.0, 1.0, 0.0))
+        if math.sqrt(sum(value * value for value in right)) < 1e-7:
+            right = cls._cross(forward, (0.0, 0.0, 1.0))
+        right = cls._norm(right)
+        up = cls._norm(cls._cross(right, forward))
+        roll = math.radians(float(roll_degrees))
+        cosine, sine = math.cos(roll), math.sin(roll)
+        rolled_right = tuple(right[index] * cosine + up[index] * sine for index in range(3))
+        rolled_up = tuple(up[index] * cosine - right[index] * sine for index in range(3))
+        return forward, cls._norm(rolled_right), cls._norm(rolled_up)
+
     def camera_values(self) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
         return ((self.cam_x_var.get(), self.cam_y_var.get(), self.cam_z_var.get()),
                 (self.tgt_x_var.get(), self.tgt_y_var.get(), self.tgt_z_var.get()))
@@ -1980,16 +2009,17 @@ class RenderWindow:
         dx, dy = event.x - self.drag_origin[0], event.y - self.drag_origin[1]
         camera, target = self.drag_camera, self.drag_target
         offset = tuple(camera[i] - target[i] for i in range(3)); radius = math.sqrt(sum(v*v for v in offset)) or 1.0
+        forward, right, up = self.camera_local_basis(
+            tuple(target[i] - camera[i] for i in range(3)), self.cam_roll_var.get())
         if self.drag_mode == "orbit":
-            theta = math.atan2(offset[0], offset[2]) - dx * .006
-            phi = max(.03, min(math.pi - .03, math.acos(max(-1.0, min(1.0, offset[1] / radius))) + dy * .006))
-            moved = (target[0] + radius*math.sin(phi)*math.sin(theta), target[1] + radius*math.cos(phi),
-                     target[2] + radius*math.sin(phi)*math.cos(theta))
+            yaw = -dx * .006
+            moved_offset = self._rotate_vector(offset, up, yaw)
+            pitch_axis = self._rotate_vector(right, up, yaw)
+            moved_offset = self._rotate_vector(moved_offset, pitch_axis, dy * .006)
+            moved = tuple(target[index] + moved_offset[index] for index in range(3))
             self.set_camera_values(moved, target, False)
         elif self.drag_mode == "pan":
-            forward = self._norm(tuple(target[i] - camera[i] for i in range(3)))
-            right = self._norm(self._cross(forward, (0.0, 1.0, 0.0)))
-            up = self._norm(self._cross(right, forward)); scale = radius * .0015
+            scale = radius * .0015
             shift = tuple((-dx*right[i] + dy*up[i]) * scale for i in range(3))
             self.set_camera_values(tuple(camera[i]+shift[i] for i in range(3)), tuple(target[i]+shift[i] for i in range(3)), False)
         else:
@@ -2014,16 +2044,16 @@ class RenderWindow:
         if self.mode == "render": return
         if self.mode == "preview": self.cancel_native_preview()
         key = event.keysym.lower(); camera, target = self.camera_values()
-        forward = self._norm(tuple(target[i]-camera[i] for i in range(3)))
-        flat = self._norm((forward[0], 0.0, forward[2])); right = self._norm(self._cross(flat, (0.0, 1.0, 0.0)))
+        forward, right, up = self.camera_local_basis(
+            tuple(target[i]-camera[i] for i in range(3)), self.cam_roll_var.get())
         distance = math.sqrt(sum((camera[i]-target[i])**2 for i in range(3))) or 1.0; step = max(.25, distance*.04)
         shift = (0.0, 0.0, 0.0)
-        if key == "w": shift=tuple(flat[i]*step for i in range(3))
-        elif key == "s": shift=tuple(-flat[i]*step for i in range(3))
+        if key == "w": shift=tuple(forward[i]*step for i in range(3))
+        elif key == "s": shift=tuple(-forward[i]*step for i in range(3))
         elif key == "a": shift=tuple(-right[i]*step for i in range(3))
         elif key == "d": shift=tuple(right[i]*step for i in range(3))
-        elif key in ("shift_l","shift_r"): shift=(0.0,step,0.0)
-        elif key in ("control_l","control_r"): shift=(0.0,-step,0.0)
+        elif key in ("shift_l","shift_r"): shift=tuple(up[i]*step for i in range(3))
+        elif key in ("control_l","control_r"): shift=tuple(-up[i]*step for i in range(3))
         elif key in ("q","e"):
             self.cam_roll_var.set(max(-180.0,min(180.0,self.cam_roll_var.get()+(-3 if key=="q" else 3)))); self.apply_camera_inputs(); return
         elif key in ("left","right","up","down"):
@@ -2372,18 +2402,21 @@ class RenderWindow:
             look_sensitivity *= max(1.0, min(4.0, self.gamepad_look_boost_var.get()))
         if buttons & move_click:
             move_sensitivity *= max(1.0, min(4.0, self.gamepad_move_boost_var.get()))
-        yaw = math.atan2(forward[0], forward[2]) + lx * 1.55 * look_sensitivity * dt
-        pitch = math.asin(max(-.999, min(.999, forward[1]))) - ly * 1.35 * look_sensitivity * dt
-        pitch = max(-math.radians(88), min(math.radians(88), pitch))
-        forward = (math.sin(yaw) * math.cos(pitch), math.sin(pitch), math.cos(yaw) * math.cos(pitch))
-        right = self._norm(self._cross(forward, (0.0, 1.0, 0.0)))
+        current_roll = self.wrap_camera_roll(
+            self.cam_roll_var.get() + roll_axis * 58.0 * look_sensitivity * dt)
+        forward, right, up = self.camera_local_basis(forward, current_roll)
+        yaw_angle = -lx * 1.55 * look_sensitivity * dt
+        pitch_angle = -ly * 1.35 * look_sensitivity * dt
+        forward = self._norm(self._rotate_vector(forward, up, yaw_angle))
+        pitch_axis = self._rotate_vector(right, up, yaw_angle)
+        forward = self._norm(self._rotate_vector(forward, pitch_axis, pitch_angle))
+        forward, right, up = self.camera_local_basis(forward, current_roll)
         move_speed = max(.5, min(80.0, look_distance * .48)) * move_sensitivity * dt
-        shift = tuple((forward[index] * ry + right[index] * rx) * move_speed for index in range(3))
-        shift = (shift[0], shift[1] + vertical * move_speed, shift[2])
+        shift = tuple((forward[index] * ry + right[index] * rx + up[index] * vertical) * move_speed
+                      for index in range(3))
         moved_camera = tuple(camera[index] + shift[index] for index in range(3))
         moved_target = tuple(moved_camera[index] + forward[index] * look_distance for index in range(3))
-        self.cam_roll_var.set(self.wrap_camera_roll(
-            self.cam_roll_var.get() + roll_axis * 58.0 * look_sensitivity * dt))
+        self.cam_roll_var.set(current_roll)
         self.set_camera_values(moved_camera, moved_target, False)
         self.interactive_camera_changed()
 

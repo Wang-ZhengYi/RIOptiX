@@ -9,7 +9,8 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "app"))
 
-from render_gui import RenderWindow, XInputGamepad, XINPUT_LB, XINPUT_RB  # noqa: E402
+from render_gui import (RenderWindow, XInputGamepad, XINPUT_LB, XINPUT_RB,
+                        XINPUT_RT_VIRTUAL)  # noqa: E402
 
 
 def main() -> None:
@@ -45,6 +46,16 @@ def main() -> None:
             roll_right = window.cam_roll_var.get()
             window.apply_gamepad_camera(pad, .1, XINPUT_LB)
             assert roll_right > roll_before and window.cam_roll_var.get() < roll_right
+            saved_camera, saved_target = window.camera_values()
+            saved_roll = window.cam_roll_var.get()
+            window.set_camera_values((0.0, 0.0, 10.0), (0.0, 0.0, 0.0), False)
+            window.cam_roll_var.set(90.0)
+            pad.bRightTrigger = 255
+            window.apply_gamepad_camera(pad, .1, XINPUT_RT_VIRTUAL)
+            moved_camera, _moved_target = window.camera_values()
+            assert moved_camera[0] < 0.0 and abs(moved_camera[1]) < 1e-5
+            window.set_camera_values(saved_camera, saved_target, False)
+            window.cam_roll_var.set(saved_roll)
             image = window.current_preview_image()
             assert image is not None
             pixels = np.asarray(image)
