@@ -22,12 +22,28 @@ def main() -> None:
         RenderWindow.show_session_picker = original_picker
     result: dict[str, float] = {}
     hud_probe: dict[str, int] = {}
+    settings_probe: dict[str, object] = {}
+
+    def adjust_setting() -> None:
+        settings_probe["renderer"] = window.gpu_preview
+        settings_probe["surface"] = window.gpu_surface.winfo_id()
+        window.opacity_var.set(max(.01, min(1.0, window.opacity_var.get() + .01)))
+        window.schedule_preview()
 
     def open_hud() -> None:
         window.gamepad_hud_open = True
         window.draw_gamepad_overlay()
         window.root.update_idletasks()
         assert window.gpu_controller_overlay.winfo_ismapped()
+        assert "CONTROL HUD" in window.gpu_controller_title.cget("text")
+        assert window.gpu_controller_rows.winfo_children()
+        overlay_id = window.gpu_controller_overlay.winfo_id()
+        window.gamepad_hud_index = min(1, len(window.hud_items()) - 1)
+        window.draw_gamepad_overlay()
+        window.root.update_idletasks()
+        assert window.gpu_controller_overlay.winfo_ismapped()
+        assert window.gpu_controller_overlay.winfo_id() == overlay_id
+        assert window.gpu_controller_panel_mode == "hud"
         hud_probe["start"] = window.gpu_preview_frame_count
 
     def close_hud() -> None:
@@ -39,6 +55,11 @@ def main() -> None:
     def verify() -> None:
         try:
             assert window.gpu_preview is not None and not window.gpu_preview_failed
+            assert not hasattr(window, "preview_badge") and not hasattr(window, "interaction_hint")
+            assert "GPU REALTIME" in window.preview_hud.cget("text")
+            assert settings_probe["renderer"] is window.gpu_preview
+            assert settings_probe["surface"] == window.gpu_surface.winfo_id()
+            assert window.gpu_surface_visible
             assert window.binding_vars["roll_left"].get() != window.binding_vars["roll_right"].get()
             pad = XInputGamepad()
             roll_before = window.cam_roll_var.get()
@@ -80,6 +101,7 @@ def main() -> None:
         finally:
             window.close()
 
+    window.root.after(300, adjust_setting)
     window.root.after(500, open_hud)
     window.root.after(1300, close_hud)
     window.root.after(1900, verify)

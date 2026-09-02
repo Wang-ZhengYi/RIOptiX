@@ -208,16 +208,24 @@ class OrangeSlider(tk.Canvas):
         self.variable.set(value)
 
     def draw(self) -> None:
-        self.delete("all")
         width, y = max(20, self.winfo_width()), 11
         ratio = (float(self.variable.get()) - self.low) / max(1e-9, self.high - self.low)
         ratio = max(0.0, min(1.0, ratio)); x = 8 + ratio * (width - 16)
-        self.create_line(8, y, width - 8, y, fill="#69717c", width=2)
-        self.create_line(8, y, x, y, fill="#ff9500", width=3)
-        # Two soft, slightly offset dark layers mimic the subtle web-style drop shadow.
-        self.create_oval(x - 10, y - 8, x + 10, y + 12, fill="#020305", outline="")
-        self.create_oval(x - 8, y - 7, x + 8, y + 9, fill="#080a0d", outline="")
-        self.create_oval(x - 7, y - 7, x + 7, y + 7, fill="#ff9500", outline="#ffc05a", width=1)
+        if not self.find_withtag("track"):
+            self.create_line(8, y, width - 8, y, fill="#69717c", width=2, tags="track")
+            self.create_line(8, y, x, y, fill="#ff9500", width=3, tags="fill")
+            # Persistent items avoid invalidating the whole Tk toplevel while
+            # a WGL child surface is swapping frames.
+            self.create_oval(x - 10, y - 8, x + 10, y + 12, fill="#020305", outline="", tags="shadow1")
+            self.create_oval(x - 8, y - 7, x + 8, y + 9, fill="#080a0d", outline="", tags="shadow2")
+            self.create_oval(x - 7, y - 7, x + 7, y + 7, fill="#ff9500", outline="#ffc05a",
+                             width=1, tags="knob")
+        else:
+            self.coords("track", 8, y, width - 8, y)
+            self.coords("fill", 8, y, x, y)
+            self.coords("shadow1", x - 10, y - 8, x + 10, y + 12)
+            self.coords("shadow2", x - 8, y - 7, x + 8, y + 9)
+            self.coords("knob", x - 7, y - 7, x + 7, y + 7)
 
 
 class AlphaCurveEditor(tk.Canvas):
@@ -230,6 +238,7 @@ class AlphaCurveEditor(tk.Canvas):
         self.variables = variables
         self.command = command
         self.active: int | None = None
+        self.draw_pending: str | None = None
         self.margin_x, self.margin_top, self.margin_bottom = 14, 10, 22
         self.bind("<Configure>", lambda _event: self.draw())
         self.bind("<Button-1>", self.begin_drag)
@@ -290,6 +299,11 @@ class AlphaCurveEditor(tk.Canvas):
         return points[-1][1]
 
     def draw(self) -> None:
+        if self.draw_pending is None:
+            self.draw_pending = self.after_idle(self._draw_now)
+
+    def _draw_now(self) -> None:
+        self.draw_pending = None
         self.delete("all")
         width, height = max(80, self.winfo_width()), max(60, self.winfo_height())
         left, right = self.margin_x, width - self.margin_x
@@ -465,6 +479,8 @@ class RenderWindow:
         self.gpu_preview_started = 0.0
         self.gpu_preview_frame_count = 0
         self.gpu_surface_visible = False
+        self.preview_hud_last_update = 0.0
+        self.preview_hud_text = ""
         self.gamepad_enabled_var = tk.BooleanVar(value=True)
         self.fullscreen_preview_var = tk.BooleanVar(value=False)
         self.gamepad_look_sensitivity_var = tk.DoubleVar(value=1.0)
@@ -735,29 +751,44 @@ class RenderWindow:
         bind_preview_input(self.gpu_surface)
         self.preview.create_text(20, 20, anchor="nw", text="拖动时间轴或调整参数生成预览",
                                  fill=dim, font=("Microsoft YaHei UI", 11), tags="placeholder")
-        hud = tk.Label(viewport, text="OPTIX  ·  CUDA FALLBACK  ·  PATH-AWARE LOD  ·  BOX 250 Mpc/h", fg="#7fa3c7", bg="#07101a",
-                       font=("Consolas", 9), padx=10, pady=5, highlightbackground="#1a334a", highlightthickness=1)
+        hud = tk.Label(viewport, text=f"{self.backend_var.get().upper()} · GPU REALTIME · -- FPS",
+                       fg="#55d7ff", bg="#07101a", font=("Consolas", 9, "bold"),
+                       padx=10, pady=5, highlightbackground="#1a334a", highlightthickness=1)
         self.preview_hud = hud
         hud.place(x=12, y=12)
-        self.preview_badge = tk.Label(viewport, text="JS-LIKE · REALTIME", fg="#55d7ff", bg="#07101a",
-                                      font=("Consolas", 9, "bold"), padx=10, pady=5,
-                                      highlightbackground="#1a334a", highlightthickness=1)
-        self.preview_badge.place(relx=1.0, x=-14, y=52, anchor="ne")
         self.state = tk.Label(viewport, text="", fg=orange, bg="#07101a",
                               font=("FangSong", 11, "bold"), padx=13, pady=6,
                               highlightbackground="#1a334a", highlightthickness=1)
-        self.interaction_hint = tk.Label(viewport,
-            text="中键旋转 · Shift+中键平移 · Ctrl+中键推拉 · 滚轮缩放",
-            fg="#4d617b", bg=stage_bg, font=("Microsoft YaHei UI", 9))
-        self.interaction_hint.place(x=14, rely=1.0, y=-12, anchor="sw")
         # A native WGL child window is always above the Tk canvas.  Keep the
         # controller menus in a sibling widget so the full gamepad workflow is
         # still visible while the realtime image is rendered by the GPU.
-        self.gpu_controller_overlay = tk.Label(
-            viewport, text="", justify="left", anchor="nw", fg="#9ab3ce", bg="#07101a",
-            font=("Consolas", 10), padx=16, pady=13,
-            highlightbackground="#2d526f", highlightthickness=2,
+        self.gpu_controller_overlay = tk.Frame(
+            viewport, bg="#07101a", highlightbackground="#2d526f", highlightthickness=2,
         )
+        controller_head = tk.Frame(self.gpu_controller_overlay, bg="#0b1725", padx=14, pady=8)
+        controller_head.pack(fill="x")
+        self.gpu_controller_title = tk.Label(
+            controller_head, text="", anchor="w", fg="#ffad33", bg="#0b1725",
+            font=("Consolas", 12, "bold"),
+        )
+        self.gpu_controller_title.pack(fill="x")
+        self.gpu_controller_mode = tk.Label(
+            controller_head, text="", anchor="w", fg="#55d7ff", bg="#0b1725",
+            font=("Consolas", 8, "bold"),
+        )
+        self.gpu_controller_mode.pack(fill="x", pady=(2, 0))
+        self.gpu_controller_accent = tk.Frame(self.gpu_controller_overlay, bg="#ff9500", height=2)
+        self.gpu_controller_accent.pack(fill="x")
+        self.gpu_controller_rows = tk.Frame(self.gpu_controller_overlay, bg="#07101a", padx=9, pady=7)
+        self.gpu_controller_rows.pack(fill="both", expand=True)
+        self.gpu_controller_row_widgets: list[tuple[tk.Frame, tk.Frame, tk.Label, tk.Label]] = []
+        self.gpu_controller_row_signature: tuple[str, ...] = ()
+        self.gpu_controller_panel_mode: str | None = None
+        self.gpu_controller_footer = tk.Label(
+            self.gpu_controller_overlay, text="", anchor="w", fg="#7187a4", bg="#09131f",
+            font=("Microsoft YaHei UI", 8), padx=13, pady=7,
+        )
+        self.gpu_controller_footer.pack(fill="x")
 
         timeline = tk.Frame(left, bg=panel_bg, highlightbackground="#24364c", highlightthickness=1); timeline.pack(fill="x")
         self.timeline_panel = timeline
@@ -1832,6 +1863,27 @@ class RenderWindow:
         self.preview_btn.configure(state="normal")
         self.state.place_forget()
 
+    def update_preview_hud(self, realtime: bool = True, fps: float | None = None,
+                           gpu: bool = True, status: str | None = None,
+                           force: bool = False) -> None:
+        """Update the single upper-left status strip without repaint churn."""
+        now = time.monotonic()
+        if not force and fps is not None and now - self.preview_hud_last_update < .25:
+            return
+        backend = self.backend_var.get().upper()
+        if status:
+            text = f"{backend} · {status}"
+        elif realtime:
+            text = f"{backend} · {'GPU' if gpu else 'CPU'} REALTIME · {max(0.0, fps or 0.0):.0f} FPS"
+        else:
+            text = f"{backend} · NATIVE"
+        if text == self.preview_hud_text:
+            return
+        self.preview_hud_text = text
+        self.preview_hud_last_update = now
+        color = "#55d7ff" if (fps is None or fps >= 30.0) else "#ffb13b"
+        self.preview_hud.configure(text=text, fg=color)
+
     def _show_gpu_surface(self, visible: bool) -> None:
         if visible == self.gpu_surface_visible:
             return
@@ -1840,8 +1892,7 @@ class RenderWindow:
             self.gpu_surface.place(x=0, y=0, relwidth=1.0, relheight=1.0)
             # The OpenGL surface is a sibling, not a copied Tk image. Keep the
             # lightweight status and interaction labels above it.
-            for overlay in (self.preview_hud, self.preview_badge, self.state,
-                            self.interaction_hint, self.gpu_controller_overlay):
+            for overlay in (self.preview_hud, self.state, self.gpu_controller_overlay):
                 try:
                     overlay.lift()
                 except tk.TclError:
@@ -1919,11 +1970,7 @@ class RenderWindow:
                 self.gpu_preview_fps = min(float(self.preview_refresh_rate_var.get()), measured_fps)
             self.gpu_preview_last_present = presented
             fps = self.gpu_preview_fps or 1000.0 / max(1.0, elapsed_ms)
-            interactive = time.monotonic() < self.realtime_interacting_until
-            self.preview_badge.configure(
-                text=f"GPU REALTIME · {fps:4.0f} FPS · {'MOTION' if interactive else 'REFINED'}",
-                fg="#55d7ff" if fps >= 30 else "#ffb13b",
-            )
+            self.update_preview_hud(realtime=True, fps=fps, gpu=True)
             target_ms = self.preview_refresh_ms()
             self._schedule_gpu_preview(max(0, target_ms - round(elapsed_ms)))
         except (GpuPreviewError, OSError, tk.TclError, ValueError) as exc:
@@ -2501,27 +2548,86 @@ class RenderWindow:
             rate = 60
         return max(4, round(1000 / rate))
 
+    def render_gpu_controller_panel(self, title: str, subtitle: str, rows: list[tuple[str, str]],
+                                    selected: int = -1, editing: bool = False,
+                                    footer: str = "A  确认   ·   B  返回", accent: str = "#55d7ff") -> None:
+        """Draw the native-WGL controller menu as a compact sci-fi instrument panel."""
+        self.gpu_controller_overlay.configure(highlightbackground=accent)
+        self.gpu_controller_title.configure(text=title)
+        self.gpu_controller_mode.configure(text=subtitle, fg=accent)
+        self.gpu_controller_accent.configure(bg=accent)
+        self.gpu_controller_footer.configure(text=footer)
+        if not rows:
+            rows = [("—", "还没有保存的位置" if self.language_var.get() != "English" else "NO SAVED POSITIONS")]
+        signature = tuple(label for label, _value in rows)
+        if signature != self.gpu_controller_row_signature:
+            for child in self.gpu_controller_rows.winfo_children():
+                child.destroy()
+            self.gpu_controller_row_widgets.clear()
+            for label, _value in rows:
+                row = tk.Frame(self.gpu_controller_rows, bg="#07101a",
+                               highlightbackground="#14283a", highlightthickness=1)
+                row.pack(fill="x", pady=1)
+                rail = tk.Frame(row, bg="#173047", width=3)
+                rail.pack(side="left", fill="y")
+                name = tk.Label(row, text=label, anchor="w", width=18, fg="#829ab4",
+                                bg="#07101a", font=("Microsoft YaHei UI", 9), padx=9, pady=3)
+                name.pack(side="left")
+                value_label = tk.Label(row, text="", anchor="e", fg="#55d7ff", bg="#07101a",
+                                       font=("Consolas", 9, "bold"), padx=9, pady=3)
+                value_label.pack(side="right", fill="x", expand=True)
+                self.gpu_controller_row_widgets.append((row, rail, name, value_label))
+            self.gpu_controller_row_signature = signature
+        for index, (label, value) in enumerate(rows):
+            active = index == selected
+            row_bg = "#102b42" if active else "#07101a"
+            border = accent if active else "#14283a"
+            row, rail, name, value_label = self.gpu_controller_row_widgets[index]
+            row.configure(bg=row_bg, highlightbackground=border)
+            rail.configure(bg="#ff9500" if active else "#173047")
+            name.configure(text=label, fg="#d6e7f7" if active else "#829ab4", bg=row_bg,
+                           font=("Microsoft YaHei UI", 9, "bold" if active else "normal"))
+            edit_marker = "  ◀  EDIT  ▶" if active and editing else ""
+            value_label.configure(text=f"{value}{edit_marker}", fg="#ffb13b" if active else "#55d7ff",
+                                  bg=row_bg)
+
     def draw_gamepad_overlay(self) -> None:
         if not hasattr(self, "preview"):
             return
-        self.preview.delete("controller_overlay")
-        self.gpu_controller_overlay.place_forget()
+        gpu_surface_active = self.gpu_preview is not None and self.gpu_surface.winfo_ismapped()
+        desired_mode = "hud" if self.gamepad_hud_open else "positions" if self.position_menu_open else None
+        if not gpu_surface_active or desired_mode is None:
+            self.preview.delete("controller_overlay")
+        elif self.preview.find_withtag("controller_overlay"):
+            # Clear a CPU fallback menu once when switching to the native WGL
+            # panel, never once per held controller-repeat event.
+            self.preview.delete("controller_overlay")
+        if (not gpu_surface_active or desired_mode is None) and self.gpu_controller_panel_mode is not None:
+            self.gpu_controller_overlay.place_forget()
+            self.gpu_controller_panel_mode = None
         width, height = self.preview.winfo_width(), self.preview.winfo_height()
         if self.gamepad_hud_open:
             items = self.hud_items()
-            if self.gpu_preview is not None and self.gpu_surface.winfo_ismapped():
-                lines = ["RIOptiX  ·  HUD", ""]
+            if gpu_surface_active:
+                rows = []
                 for index, (label, variable, _spec) in enumerate(items):
                     value = variable.get()
                     if isinstance(value, float):
                         value = f"{value:.2f}".rstrip("0").rstrip(".")
-                    selected = index == self.gamepad_hud_index
-                    marker = "  ◀ EDIT ▶" if selected and self.gamepad_hud_editing else ""
-                    lines.append(f"{'▶' if selected else ' '} {self.translate_text(label):<14} {value}{marker}")
-                self.gpu_controller_overlay.configure(text="\n".join(lines),
-                                                      highlightbackground="#2d526f")
-                self.gpu_controller_overlay.place(relx=1.0, x=-24, y=70, anchor="ne")
-                self.gpu_controller_overlay.lift()
+                    rows.append((self.translate_text(label), str(value)))
+                self.render_gpu_controller_panel(
+                    "RIOptiX // CONTROL HUD",
+                    "CAMERA-LOCAL  ·  GPU LIVE  ·  6DOF",
+                    rows, self.gamepad_hud_index, self.gamepad_hud_editing,
+                    "十字键 选择/调整   ·   A 确认   ·   B 返回" if self.language_var.get() != "English"
+                    else "D-PAD SELECT/ADJUST   ·   A ACCEPT   ·   B BACK",
+                    "#55d7ff",
+                )
+                if self.gpu_controller_panel_mode != "hud" or not self.gpu_controller_overlay.winfo_ismapped():
+                    self.gpu_controller_overlay.place(relx=1.0, x=-24, y=70, anchor="ne")
+                    self.gpu_controller_overlay.lift()
+                    self.gpu_controller_panel_mode = "hud"
+                return
             panel_width = min(410, max(320, width // 3))
             left, top, right = width - panel_width - 24, 70, width - 24
             row_height = max(22, min(34, (height - top - 88) // max(1, len(items))))
@@ -2543,19 +2649,24 @@ class RenderWindow:
                 self.preview.create_text(right - 20, y + 9, anchor="e", text=f"{value}{marker}", fill="#ffb13b",
                                          font=("Consolas", 9 if row_height < 30 else 10), tags="controller_overlay")
         elif self.position_menu_open:
-            if self.gpu_preview is not None and self.gpu_surface.winfo_ismapped():
-                lines = ["已保存位置  ·  A 确认 / B 退出", ""]
-                if not self.saved_positions:
-                    lines.append("还没有保存的位置")
+            if gpu_surface_active:
+                rows = []
                 for index, saved in enumerate(self.saved_positions):
                     camera = saved["camera"]
-                    lines.append(
-                        f"{'▶' if index == self.position_menu_index else ' '} {index + 1}   "
-                        f"X {camera[0]:.0f}   Y {camera[1]:.0f}   Z {camera[2]:.0f}")
-                self.gpu_controller_overlay.configure(text="\n".join(lines),
-                                                      highlightbackground="#ff9500")
-                self.gpu_controller_overlay.place(relx=.5, rely=.5, anchor="center")
-                self.gpu_controller_overlay.lift()
+                    rows.append((f"SLOT {index + 1:02d}",
+                                 f"X {camera[0]:.0f}   Y {camera[1]:.0f}   Z {camera[2]:.0f}"))
+                self.render_gpu_controller_panel(
+                    "RIOptiX // POSITION MEMORY",
+                    "5-SLOT  ·  CAMERA-LOCAL NAVIGATION",
+                    rows, self.position_menu_index if rows else -1, False,
+                    "A  前往位置   ·   B  退出" if self.language_var.get() != "English" else "A  GO TO POSITION   ·   B  EXIT",
+                    "#ff9500",
+                )
+                if self.gpu_controller_panel_mode != "positions" or not self.gpu_controller_overlay.winfo_ismapped():
+                    self.gpu_controller_overlay.place(relx=.5, rely=.5, anchor="center")
+                    self.gpu_controller_overlay.lift()
+                    self.gpu_controller_panel_mode = "positions"
+                return
             left, top, right = max(30, width // 2 - 260), max(60, height // 2 - 150), min(width - 30, width // 2 + 260)
             bottom = top + 95 + max(1, len(self.saved_positions)) * 42
             self.preview.create_rectangle(left, top, right, bottom, fill="#07101a", outline="#ff9500",
@@ -2795,7 +2906,7 @@ class RenderWindow:
 
     def show_render_state(self, text: str, color: str) -> None:
         self.state.configure(text=f"●  {text}", fg=color)
-        self.state.place(relx=1.0, x=-12, y=12, anchor="ne")
+        self.state.place(relx=.5, y=12, anchor="n")
 
     @staticmethod
     def load_session_history() -> list[dict[str, str]]:
@@ -3256,6 +3367,13 @@ class RenderWindow:
     def schedule_preview(self) -> None:
         if not self.auto_preview_var.get() or self.mode == "render" or self.closing:
             return
+        if (self.preview_kind == "realtime" and self.gpu_preview is not None and
+                self._gpu_preview_allowed()):
+            # GPU realtime reads all visual values as uniforms every frame.
+            # Do not restart or re-place the WGL child when a slider/curve is
+            # edited; simply make sure the continuous frame loop is awake.
+            self._schedule_gpu_preview(0)
+            return
         self.request_realtime_preview()
 
     def write_effective_csv(self) -> Path:
@@ -3548,7 +3666,7 @@ class RenderWindow:
         script = self.write_preview_csv()
         self.generation += 1; token = self.generation
         self.mode = "preview"
-        self.preview_badge.configure(text=f"{self.backend_var.get().upper()} · PREPARING", fg="#ffb13b")
+        self.update_preview_hud(status="PREPARING", force=True)
         source, sample, delta = self.data_path, self.sample_var.get(), self.delta_var.get()
         lod_points, lod_focuses = self.active_uploaded_camera_lod()
         lod_points, lod_focuses = lod_points.copy(), lod_focuses.copy()
@@ -3972,12 +4090,8 @@ class RenderWindow:
                                             (time.perf_counter() - display_started) * 1000.0 * .20)
                 if interactive:
                     self.realtime_interactive_fps = self.realtime_display_fps
-                label = "MOTION · MATCHED" if interactive else "REFINED"
                 fps = self.realtime_display_fps or (1000.0 / max(1.0, elapsed_ms))
-                self.preview_badge.configure(
-                    text=f"REALTIME · {fps:4.0f} FPS · {label}",
-                    fg="#55d7ff" if fps >= 30 else "#ffb13b",
-                )
+                self.update_preview_hud(realtime=True, fps=fps, gpu=False)
         if self.realtime_pending and not self.realtime_worker_active and self.mode != "render":
             if not self.realtime_timer:
                 elapsed_ms = (time.monotonic() - self.realtime_last_launch) * 1000.0
@@ -4007,7 +4121,7 @@ class RenderWindow:
             self.preview_mtime = mtime
             self.preview_kind = "native"
             self._show_gpu_surface(False)
-            self.preview_badge.configure(text=f"{self.backend_var.get().upper()} · NATIVE", fg="#ffb13b")
+            self.update_preview_hud(realtime=False, status="NATIVE", force=True)
             self.draw_preview_image()
         except (FileNotFoundError, OSError, tk.TclError):
             pass

@@ -50,7 +50,7 @@ assert(guiSource.includes("render_color_anchors") && guiSource.includes("add_col
 assert(guiSource.includes("generate_mode_csv") && guiSource.includes('"预设路径"') && guiSource.includes('"自由操作"'), "desktop path modes are missing");
 assert(guiSource.includes("capture_camera_keyframe"), "interactive camera keyframe capture is missing");
 assert(guiSource.includes("_render_realtime_frame") && guiSource.includes("request_realtime_preview"), "lightweight realtime preview is missing");
-assert(guiSource.includes("adaptive_preview_profile") && guiSource.includes("MOTION · MATCHED"), "motion/refined preview parity is missing");
+assert(guiSource.includes("adaptive_preview_profile") && guiSource.includes("del quality, interactive"), "motion/refined preview parity is missing");
 assert(guiSource.includes('"high_detail"') && guiSource.includes("point_budget = 750_000 if high_detail") && guiSource.includes("Image.Resampling.LANCZOS"), "high-detail free-camera refinement is missing");
 assert(guiSource.includes('"fast_upscale": False') && guiSource.includes('"motion_mode": False'), "motion preview still changes render quality");
 assert(guiSource.includes("density_lmin") && guiSource.includes("representation_gain") && guiSource.includes("coverage_layer"), "OptiX-like realtime density transfer is missing");
@@ -75,6 +75,8 @@ assert(particleImportSource.includes("无法从表头识别"), "unrecognised XYZ
 assert(guiSource.includes("toggle_path_recording") && guiSource.includes("save_recorded_path"), "gamepad path recording is missing");
 assert(guiSource.includes("save_current_position") && guiSource.includes("restore_previous_position"), "five-slot camera position history is missing");
 assert(guiSource.includes("draw_gamepad_overlay") && guiSource.includes("hud_items"), "controller HUD is missing");
+assert(guiSource.includes("render_gpu_controller_panel") && guiSource.includes("RIOptiX // CONTROL HUD") && guiSource.includes("POSITION MEMORY"), "technological fullscreen controller panels are missing");
+assert(guiSource.includes('self.gpu_controller_panel_mode != "hud"') && guiSource.includes("never once per held controller-repeat event"), "GPU controller menu is still hidden and replaced during adjustment");
 assert(guiSource.includes("gamepad_dpad_repeat") && guiSource.includes("held_for < .33"), "controller HUD hold-to-repeat is missing");
 assert(guiSource.includes("export_gamepad_snapshot") && guiSource.includes("RIOptiX_x"), "coordinate-named controller snapshot export is missing");
 assert(guiSource.includes("dynamic_visual_variables") && guiSource.includes("dynamic_visual_overrides"), "untouched CSV visual curves are not preserved");
@@ -89,6 +91,9 @@ assert(guiSource.includes("gamepad_stick_boost_buttons") && guiSource.includes("
 assert(guiSource.includes("visible == self.gpu_surface_visible") && guiSource.includes("if repeated_pressed:"), "GPU HUD redraw coalescing is missing");
 assert(guiSource.includes("camera_local_basis") && guiSource.includes("up[index] * vertical") && guiSource.includes("_rotate_vector"), "camera-local six-degree-of-freedom controls are missing");
 assert(guiSource.includes("camera_roll_from_basis") && guiSource.includes("Transport the complete camera frame"), "left-stick orientation is still reconstructed from world axes");
+assert(!guiSource.includes("self.preview_badge") && !guiSource.includes("self.interaction_hint"), "obsolete preview corner overlays are still visible");
+assert(guiSource.includes("update_preview_hud") && guiSource.includes("'GPU' if gpu else 'CPU'") && guiSource.includes("preview_hud_last_update"), "single throttled upper-left engine/FPS HUD is missing");
+assert(guiSource.includes("Persistent items avoid invalidating") && guiSource.includes("GPU realtime reads all visual values as uniforms"), "setting changes can still rebuild the WGL surface");
 assert(csvSource.includes("monotoneSlope") && guiSource.includes("monotone_slope"), "time-aware monotone camera interpolation is missing");
 assert(particleCacheSource.includes("proxy /= proxy_mean"), "log-smoothed density contrast is not renormalized");
 assert(guiSource.includes("web_parity_var") && guiSource.includes('"webparity"'), "web-parity CSV/UI control is missing");
