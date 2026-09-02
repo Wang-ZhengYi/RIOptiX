@@ -69,6 +69,16 @@ assert np.allclose(local_right, (0.0, 1.0, 0.0), atol=1e-7)
 assert np.allclose(local_up, (-1.0, 0.0, 0.0), atol=1e-7)
 assert np.allclose(RenderWindow._rotate_vector((0.0, 0.0, -1.0), (0.0, 1.0, 0.0), -.1),
                    (np.sin(.1), 0.0, -np.cos(.1)), atol=1e-7)
+# Transported local axes can be encoded back into forward+roll without being
+# re-aligned to world Y on the next input sample.
+transport_forward = RenderWindow._norm(RenderWindow._rotate_vector(local_forward, local_up, -.17))
+transport_right = RenderWindow._norm(RenderWindow._rotate_vector(local_right, local_up, -.17))
+transport_forward = RenderWindow._norm(RenderWindow._rotate_vector(
+    transport_forward, transport_right, .11))
+transport_roll = RenderWindow.camera_roll_from_basis(transport_forward, transport_right)
+_rebuilt_forward, rebuilt_right, _rebuilt_up = RenderWindow.camera_local_basis(
+    transport_forward, transport_roll)
+assert np.allclose(rebuilt_right, transport_right, atol=1e-6)
 assert abs(RenderWindow.wrap_camera_roll(181.0) + 179.0) < 1e-9
 assert abs(RenderWindow.wrap_camera_roll(-181.0) - 179.0) < 1e-9
 

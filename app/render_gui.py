@@ -1109,6 +1109,16 @@ class RenderWindow:
         rolled_up = tuple(up[index] * cosine - right[index] * sine for index in range(3))
         return forward, cls._norm(rolled_right), cls._norm(rolled_up)
 
+    @classmethod
+    def camera_roll_from_basis(cls, forward: tuple[float, float, float],
+                               desired_right: tuple[float, float, float]) -> float:
+        """Encode a transported local right axis back into the camera roll."""
+        _forward, base_right, base_up = cls.camera_local_basis(forward, 0.0)
+        desired_right = cls._norm(desired_right)
+        cosine = sum(desired_right[index] * base_right[index] for index in range(3))
+        sine = sum(desired_right[index] * base_up[index] for index in range(3))
+        return cls.wrap_camera_roll(math.degrees(math.atan2(sine, cosine)))
+
     def camera_values(self) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
         return ((self.cam_x_var.get(), self.cam_y_var.get(), self.cam_z_var.get()),
                 (self.tgt_x_var.get(), self.tgt_y_var.get(), self.tgt_z_var.get()))
@@ -2017,6 +2027,9 @@ class RenderWindow:
             pitch_axis = self._rotate_vector(right, up, yaw)
             moved_offset = self._rotate_vector(moved_offset, pitch_axis, dy * .006)
             moved = tuple(target[index] + moved_offset[index] for index in range(3))
+            moved_forward = self._norm(tuple(-value for value in moved_offset))
+            transported_right = self._norm(pitch_axis)
+            self.cam_roll_var.set(self.camera_roll_from_basis(moved_forward, transported_right))
             self.set_camera_values(moved, target, False)
         elif self.drag_mode == "pan":
             scale = radius * .0015
@@ -2407,10 +2420,15 @@ class RenderWindow:
         forward, right, up = self.camera_local_basis(forward, current_roll)
         yaw_angle = -lx * 1.55 * look_sensitivity * dt
         pitch_angle = -ly * 1.35 * look_sensitivity * dt
+        # Transport the complete camera frame around its own up/right axes.
+        # Reconstructing from forward + unchanged Euler roll here would snap
+        # the frame back toward world Y after every stick sample.
         forward = self._norm(self._rotate_vector(forward, up, yaw_angle))
-        pitch_axis = self._rotate_vector(right, up, yaw_angle)
-        forward = self._norm(self._rotate_vector(forward, pitch_axis, pitch_angle))
-        forward, right, up = self.camera_local_basis(forward, current_roll)
+        right = self._norm(self._rotate_vector(right, up, yaw_angle))
+        forward = self._norm(self._rotate_vector(forward, right, pitch_angle))
+        up = self._norm(self._cross(right, forward))
+        right = self._norm(self._cross(forward, up))
+        current_roll = self.camera_roll_from_basis(forward, right)
         move_speed = max(.5, min(80.0, look_distance * .48)) * move_sensitivity * dt
         shift = tuple((forward[index] * ry + right[index] * rx + up[index] * vertical) * move_speed
                       for index in range(3))

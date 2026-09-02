@@ -48,14 +48,27 @@ def main() -> None:
             assert roll_right > roll_before and window.cam_roll_var.get() < roll_right
             saved_camera, saved_target = window.camera_values()
             saved_roll = window.cam_roll_var.get()
+            saved_invert_x = window.gamepad_invert_x_var.get()
+            window.gamepad_invert_x_var.set(False)
             window.set_camera_values((0.0, 0.0, 10.0), (0.0, 0.0, 0.0), False)
             window.cam_roll_var.set(90.0)
+            look_pad = XInputGamepad()
+            look_pad.sThumbLX = 32767
+            window.apply_gamepad_camera(look_pad, .1, 0)
+            look_camera, look_target = window.camera_values()
+            looked_forward = np.asarray(look_target) - np.asarray(look_camera)
+            looked_forward /= np.linalg.norm(looked_forward)
+            assert looked_forward[1] > .05 and abs(looked_forward[0]) < 1e-5
+            window.set_camera_values((0.0, 0.0, 10.0), (0.0, 0.0, 0.0), False)
+            window.cam_roll_var.set(90.0)
+            pad = XInputGamepad()
             pad.bRightTrigger = 255
             window.apply_gamepad_camera(pad, .1, XINPUT_RT_VIRTUAL)
             moved_camera, _moved_target = window.camera_values()
             assert moved_camera[0] < 0.0 and abs(moved_camera[1]) < 1e-5
             window.set_camera_values(saved_camera, saved_target, False)
             window.cam_roll_var.set(saved_roll)
+            window.gamepad_invert_x_var.set(saved_invert_x)
             image = window.current_preview_image()
             assert image is not None
             pixels = np.asarray(image)
