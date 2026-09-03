@@ -11,6 +11,8 @@
 | 默认预设 | `config/*.csv` | `dist/RIOptiX/config/` |
 | 安装器 | `installer/RIOptiX.iss` | `dist/installer/` |
 
+跨电脑继续开发时先阅读根目录 `AGENTS.md`、`docs/CODEX_HANDOFF_CN.md` 和 `docs/DEVELOPMENT_GUIDE_CN.md`。开发决策的长期记录位于 `docs/DEVELOPMENT_LOG_CN.md`，具体版本变化位于 `CHANGELOG.md`。
+
 ## 分支与变更
 
 - `main` 始终保持可构建；功能开发使用短期 `codex/<topic>` 或 `feature/<topic>` 分支。

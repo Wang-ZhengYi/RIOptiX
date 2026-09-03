@@ -56,7 +56,7 @@ python -m pip install --target .\.tools\python -r .\requirements-build.txt
 .\scripts\Build-Release.ps1
 ```
 
-OptiX 后端的开发构建需要通过 `OPTIX_ROOT` 指向 NVIDIA OptiX SDK；最终用户只需要兼容的 NVIDIA 显卡驱动。完整流程见 [项目管理](docs/PROJECT.md) 与 [安装说明](docs/INSTALL.md)。
+OptiX 后端的开发构建需要通过 `OPTIX_ROOT` 指向 NVIDIA OptiX SDK；最终用户只需要兼容的 NVIDIA 显卡驱动。完整流程见 [开发手册](docs/DEVELOPMENT_GUIDE_CN.md)、[Codex 跨设备交接](docs/CODEX_HANDOFF_CN.md)、[开发记录](docs/DEVELOPMENT_LOG_CN.md)、[项目管理](docs/PROJECT.md) 与 [安装说明](docs/INSTALL.md)。在另一台电脑克隆仓库并用 Codex 打开根目录时，根级 `AGENTS.md` 会提供继续开发所需的入口与约束。
 
 ## 版本
 
