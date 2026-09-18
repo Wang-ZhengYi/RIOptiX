@@ -2,7 +2,7 @@
 
 ## 一键安装
 
-从私有 GitHub 仓库的 Latest Release 下载并运行 `RIOptiX-Setup-<version>-x64.exe`（当前稳定版为 `1.6.0`）。安装器采用当前用户安装，不需要修改系统级 CUDA 环境变量，并会：
+从私有 GitHub 仓库的 Latest Release 下载并运行 `RIOptiX-Setup-<version>-x64.exe`（当前稳定版为 `1.6.1`）。安装器采用当前用户安装，不需要修改系统级 CUDA 环境变量，并会：
 
 1. 检查 Windows 版本和 x64 架构；
 2. 检测 NVIDIA GPU、驱动和 CUDA Driver API，并运行轻量 OptiX smoke test；

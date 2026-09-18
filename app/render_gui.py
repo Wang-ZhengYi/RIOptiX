@@ -506,6 +506,7 @@ class RenderWindow:
         self.gpu_preview_fps = 0.0
         self.gpu_preview_started = 0.0
         self.gpu_preview_frame_count = 0
+        self.gpu_preview_deadline = 0.0
         self.gpu_surface_visible = False
         self.preview_hud_last_update = 0.0
         self.preview_hud_text = ""
@@ -527,7 +528,7 @@ class RenderWindow:
         self.gamepad_vibration_var = tk.BooleanVar(value=True)
         self.gamepad_vibration_strength_var = tk.DoubleVar(value=.35)
         self.fullscreen_resolution_var = tk.StringVar(value="桌面原生")
-        self.preview_refresh_rate_var = tk.IntVar(value=60)
+        self.preview_refresh_rate_var = tk.IntVar(value=120)
         self.binding_vars = {
             "snapshot": tk.StringVar(value="A"), "record": tk.StringVar(value="Y"),
             "save": tk.StringVar(value="X"), "recall": tk.StringVar(value="B"),
@@ -2158,7 +2159,14 @@ class RenderWindow:
             height = max(2, self.gpu_surface.winfo_height())
             camera, target = self.camera_values()
             settings = self.realtime_settings()
-            _path, focuses = self.active_uploaded_camera_lod()
+            # The focus set is invalidated when the selected path/session
+            # changes. Do not resolve and stat the same CSV at display rate
+            # while the user is freely navigating.
+            if (self.canonical_option(self.record_mode_var.get()) == "关键帧文件" and
+                    self.camera_lod_key is not None):
+                focuses = self.camera_lod_focuses
+            else:
+                _path, focuses = self.active_uploaded_camera_lod()
             elapsed_ms = self.gpu_preview.render(
                 width, height, camera, target, settings,
                 focuses if len(focuses) else None,
@@ -2167,15 +2175,28 @@ class RenderWindow:
             if not self.gpu_preview_started:
                 self.gpu_preview_started = presented
             self.gpu_preview_frame_count += 1
-            elapsed_present = presented - self.gpu_preview_started
-            if elapsed_present > .1:
-                measured_fps = max(0.0, (self.gpu_preview_frame_count - 1) / elapsed_present)
-                self.gpu_preview_fps = min(float(self.preview_refresh_rate_var.get()), measured_fps)
+            if self.gpu_preview_last_present:
+                frame_interval = presented - self.gpu_preview_last_present
+                if 0.0 < frame_interval < .5:
+                    measured_fps = min(float(self.preview_refresh_rate_var.get()), 1.0 / frame_interval)
+                    self.gpu_preview_fps = (measured_fps if not self.gpu_preview_fps else
+                                            self.gpu_preview_fps * .88 + measured_fps * .12)
             self.gpu_preview_last_present = presented
             fps = self.gpu_preview_fps or 1000.0 / max(1.0, elapsed_ms)
             self.update_preview_hud(realtime=True, fps=fps, gpu=True)
-            target_ms = self.preview_refresh_ms()
-            self._schedule_gpu_preview(max(0, target_ms - round(elapsed_ms)))
+            try:
+                refresh_rate = max(30, min(240, int(self.preview_refresh_rate_var.get())))
+            except (tk.TclError, ValueError):
+                refresh_rate = 120
+            period = 1.0 / refresh_rate
+            now = time.monotonic()
+            if self.gpu_preview_deadline <= 0.0 or self.gpu_preview_deadline < now - period:
+                self.gpu_preview_deadline = now + period
+            else:
+                self.gpu_preview_deadline += period
+            remaining = self.gpu_preview_deadline - now
+            delay_ms = max(0, round(remaining * 1000.0))
+            self._schedule_gpu_preview(delay_ms)
         except (GpuPreviewError, OSError, tk.TclError, ValueError) as exc:
             self.append(f"GPU 实时预览运行失败，使用 CPU 回退：{exc}")
             try:
@@ -2778,7 +2799,7 @@ class RenderWindow:
         try:
             rate = max(30, min(240, int(self.preview_refresh_rate_var.get())))
         except (tk.TclError, ValueError):
-            rate = 60
+            rate = 120
         return max(4, round(1000 / rate))
 
     def render_gpu_controller_panel(self, title: str, subtitle: str, rows: list[tuple[str, str]],

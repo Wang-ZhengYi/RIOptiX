@@ -294,6 +294,15 @@ class GpuRealtimePreview:
         self.user32 = ctypes.WinDLL("user32", use_last_error=True)
         self.gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
         self.gl = ctypes.WinDLL("opengl32", use_last_error=True)
+        self.winmm = ctypes.WinDLL("winmm", use_last_error=True)
+        self.winmm.timeBeginPeriod.argtypes = [ctypes.c_uint]
+        self.winmm.timeBeginPeriod.restype = ctypes.c_uint
+        self.winmm.timeEndPeriod.argtypes = [ctypes.c_uint]
+        self.winmm.timeEndPeriod.restype = ctypes.c_uint
+        # Improve short Tk timer granularity where the Windows build honours
+        # multimedia timer requests. Keep it scoped to the live preview and
+        # release it in close().
+        self.timer_period_active = False
         self.user32.GetDC.argtypes = [wintypes.HWND]
         self.user32.GetDC.restype = wintypes.HDC
         self.user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
@@ -310,6 +319,8 @@ class GpuRealtimePreview:
         self.gl.wglCreateContext.restype = wintypes.HANDLE
         self.gl.wglMakeCurrent.argtypes = [wintypes.HDC, wintypes.HANDLE]
         self.gl.wglMakeCurrent.restype = wintypes.BOOL
+        self.gl.wglGetCurrentContext.argtypes = []
+        self.gl.wglGetCurrentContext.restype = wintypes.HANDLE
         self.gl.wglDeleteContext.argtypes = [wintypes.HANDLE]
         self.gl.wglGetProcAddress.argtypes = [ctypes.c_char_p]
         self.gl.wglGetProcAddress.restype = ctypes.c_void_p
@@ -340,9 +351,24 @@ class GpuRealtimePreview:
         self.glBindVertexArray(self.vao.value)
         self.vbo = ctypes.c_uint(0)
         self.glGenBuffers(1, ctypes.byref(self.vbo))
+        self.metadata_vbo = ctypes.c_uint(0)
+        self.glGenBuffers(1, ctypes.byref(self.metadata_vbo))
         self.count = 0
         self.data_key = None
+        self.has_metadata = False
+        self.position_buffer_bytes = 0
+        self.metadata_buffer_bytes = 0
         self.last_size = (0, 0)
+        self.uniform_value_cache: dict[str, object] = {}
+        self.focus_data_key = object()
+        self.glClearColor(0.0, 0.008, 0.022, 1.0)
+        self.glDisable(GL_DEPTH_TEST)
+        self.glEnable(GL_BLEND)
+        self.glEnable(GL_PROGRAM_POINT_SIZE)
+        self.glEnable(GL_POINT_SPRITE)
+        self.glUseProgram(self.program)
+        self.glBindVertexArray(self.vao.value)
+        self.timer_period_active = self.winmm.timeBeginPeriod(1) == 0
         try:
             swap_interval = self._proc("wglSwapIntervalEXT", ctypes.c_int, ctypes.c_int)
             swap_interval(0)
@@ -386,6 +412,9 @@ class GpuRealtimePreview:
         self.glBufferData = self._proc("glBufferData", None, ctypes.c_uint, ctypes.c_size_t,
                                        ctypes.c_void_p, ctypes.c_uint)
         self.glEnableVertexAttribArray = self._proc("glEnableVertexAttribArray", None, ctypes.c_uint)
+        self.glDisableVertexAttribArray = self._proc("glDisableVertexAttribArray", None, ctypes.c_uint)
+        self.glVertexAttrib4f = self._proc("glVertexAttrib4f", None, ctypes.c_uint, ctypes.c_float,
+                                          ctypes.c_float, ctypes.c_float, ctypes.c_float)
         self.glVertexAttribPointer = self._proc("glVertexAttribPointer", None, ctypes.c_uint, ctypes.c_int,
                                                 ctypes.c_uint, ctypes.c_ubyte, ctypes.c_int, ctypes.c_void_p)
         self.glGenVertexArrays = self._proc("glGenVertexArrays", None, ctypes.c_int,
@@ -458,31 +487,49 @@ class GpuRealtimePreview:
         return program
 
     def _make_current(self) -> None:
+        if self.gl.wglGetCurrentContext() == self.context:
+            return
         if not self.gl.wglMakeCurrent(self.hdc, self.context):
             raise GpuPreviewError("wglMakeCurrent failed")
 
     def upload(self, points: np.ndarray, density: np.ndarray, key=None,
                metadata: np.ndarray | None = None) -> None:
         self._make_current()
-        packed = np.zeros((len(points), 8), dtype=np.float32)
+        # Keep the always-read position/density stream compact. Cosmic-web
+        # particles do not carry galaxy metadata, so the former 8-float
+        # interleaved buffer wasted half its upload and vertex-cache bandwidth.
+        # This changes storage only; the shader and both visual passes remain
+        # identical.
+        packed = np.empty((len(points), 4), dtype=np.float32)
         packed[:, :3] = np.asarray(points, dtype=np.float32)
         packed[:, 3] = np.asarray(density, dtype=np.float32)
-        if metadata is not None:
-            values = np.asarray(metadata, dtype=np.float32)
-            if values.shape != (len(points), 4):
-                raise ValueError("galaxy metadata must have shape (particle_count, 4)")
-            packed[:, 4:] = values
         packed = np.ascontiguousarray(packed)
-        self.glBindBuffer(GL_ARRAY_BUFFER, self.vbo.value)
         self.glBindVertexArray(self.vao.value)
+        self.glBindBuffer(GL_ARRAY_BUFFER, self.vbo.value)
         self.glBufferData(GL_ARRAY_BUFFER, packed.nbytes,
                           packed.ctypes.data_as(ctypes.c_void_p), GL_STATIC_DRAW)
+        self.position_buffer_bytes = packed.nbytes
         self.glEnableVertexAttribArray(0)
-        self.glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, 32, None)
-        self.glEnableVertexAttribArray(1)
-        self.glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, 32, ctypes.c_void_p(16))
+        self.glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, 16, None)
+        if metadata is not None:
+            values = np.ascontiguousarray(metadata, dtype=np.float32)
+            if values.shape != (len(points), 4):
+                raise ValueError("galaxy metadata must have shape (particle_count, 4)")
+            self.glBindBuffer(GL_ARRAY_BUFFER, self.metadata_vbo.value)
+            self.glBufferData(GL_ARRAY_BUFFER, values.nbytes,
+                              values.ctypes.data_as(ctypes.c_void_p), GL_STATIC_DRAW)
+            self.metadata_buffer_bytes = values.nbytes
+            self.glEnableVertexAttribArray(1)
+            self.glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, 16, None)
+            self.has_metadata = True
+        else:
+            self.glDisableVertexAttribArray(1)
+            self.glVertexAttrib4f(1, 0.0, 0.0, 0.0, 0.0)
+            self.has_metadata = False
+            self.metadata_buffer_bytes = 0
         self.count = len(packed)
         self.data_key = key
+        self.focus_data_key = object()
 
     def _uniform(self, name: str) -> int:
         location = self.uniform_locations.get(name)
@@ -491,19 +538,64 @@ class GpuRealtimePreview:
             self.uniform_locations[name] = location
         return location
 
+    def _uniform1f(self, name: str, value: float, *, cache: bool = True) -> None:
+        value = float(value)
+        key = ("1f", value)
+        if not cache or self.uniform_value_cache.get(name) != key:
+            self.glUniform1f(self._uniform(name), value)
+            self.uniform_value_cache[name] = key
+
+    def _uniform1i(self, name: str, value: int, *, cache: bool = True) -> None:
+        value = int(value)
+        key = ("1i", value)
+        if not cache or self.uniform_value_cache.get(name) != key:
+            self.glUniform1i(self._uniform(name), value)
+            self.uniform_value_cache[name] = key
+
+    def _uniform2f(self, name: str, first: float, second: float, *, cache: bool = True) -> None:
+        values = (float(first), float(second))
+        key = ("2f", values)
+        if not cache or self.uniform_value_cache.get(name) != key:
+            self.glUniform2f(self._uniform(name), *values)
+            self.uniform_value_cache[name] = key
+
+    def _uniform3f(self, name: str, values, *, cache: bool = True) -> None:
+        values = tuple(map(float, values))
+        key = ("3f", values)
+        if not cache or self.uniform_value_cache.get(name) != key:
+            self.glUniform3f(self._uniform(name), *values)
+            self.uniform_value_cache[name] = key
+
+    def _uniform4f(self, name: str, values, *, cache: bool = True) -> None:
+        values = tuple(map(float, values))
+        key = ("4f", values)
+        if not cache or self.uniform_value_cache.get(name) != key:
+            self.glUniform4f(self._uniform(name), *values)
+            self.uniform_value_cache[name] = key
+
     @staticmethod
     def _basis(camera, target, roll_degrees: float):
-        camera_v = np.asarray(camera, dtype=np.float32)
-        forward = np.asarray(target, dtype=np.float32) - camera_v
-        forward /= max(1e-8, float(np.linalg.norm(forward)))
-        right = np.cross(forward, np.asarray((0.0, 1.0, 0.0), dtype=np.float32))
-        if float(np.linalg.norm(right)) < 1e-7:
-            right = np.asarray((1.0, 0.0, 0.0), dtype=np.float32)
-        right /= max(1e-8, float(np.linalg.norm(right)))
-        up = np.cross(right, forward)
+        fx = float(target[0]) - float(camera[0])
+        fy = float(target[1]) - float(camera[1])
+        fz = float(target[2]) - float(camera[2])
+        inverse_forward = 1.0 / max(1e-8, math.sqrt(fx * fx + fy * fy + fz * fz))
+        forward = (fx * inverse_forward, fy * inverse_forward, fz * inverse_forward)
+        # cross(forward, world-up)
+        rx, ry, rz = -forward[2], 0.0, forward[0]
+        right_length = math.sqrt(rx * rx + rz * rz)
+        if right_length < 1e-7:
+            right = (1.0, 0.0, 0.0)
+        else:
+            inverse_right = 1.0 / right_length
+            right = (rx * inverse_right, ry, rz * inverse_right)
+        # cross(right, forward)
+        up = (right[1] * forward[2] - right[2] * forward[1],
+              right[2] * forward[0] - right[0] * forward[2],
+              right[0] * forward[1] - right[1] * forward[0])
         roll = math.radians(float(roll_degrees))
-        rolled_right = right * math.cos(roll) + up * math.sin(roll)
-        rolled_up = up * math.cos(roll) - right * math.sin(roll)
+        cosine, sine = math.cos(roll), math.sin(roll)
+        rolled_right = tuple(right[index] * cosine + up[index] * sine for index in range(3))
+        rolled_up = tuple(up[index] * cosine - right[index] * sine for index in range(3))
         return forward, rolled_right, rolled_up
 
     def render(self, width: int, height: int, camera, target, settings: dict,
@@ -513,27 +605,16 @@ class GpuRealtimePreview:
         started = time.perf_counter()
         self._make_current()
         width, height = max(1, int(width)), max(1, int(height))
-        self.glViewport(0, 0, width, height)
-        self.glClearColor(0.0, 0.008, 0.022, 1.0)
+        if self.last_size != (width, height):
+            self.glViewport(0, 0, width, height)
         self.glClear(GL_COLOR_BUFFER_BIT)
-        self.glDisable(GL_DEPTH_TEST)
-        self.glEnable(GL_BLEND)
-        self.glEnable(GL_PROGRAM_POINT_SIZE)
-        self.glEnable(GL_POINT_SPRITE)
-        self.glUseProgram(self.program)
-        self.glBindVertexArray(self.vao.value)
-        self.glBindBuffer(GL_ARRAY_BUFFER, self.vbo.value)
-        self.glEnableVertexAttribArray(0)
-        self.glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, 32, None)
-        self.glEnableVertexAttribArray(1)
-        self.glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, 32, ctypes.c_void_p(16))
         forward, right, up = self._basis(camera, target, float(settings["roll"]))
-        self.glUniform3f(self._uniform("uCamera"), *map(float, camera))
-        self.glUniform3f(self._uniform("uForward"), *map(float, forward))
-        self.glUniform3f(self._uniform("uRight"), *map(float, right))
-        self.glUniform3f(self._uniform("uUp"), *map(float, up))
-        self.glUniform2f(self._uniform("uViewport"), float(width), float(height))
-        self.glUniform1f(self._uniform("uTanHalfFov"), math.tan(math.radians(float(settings["fov"])) * .5))
+        self._uniform3f("uCamera", camera, cache=False)
+        self._uniform3f("uForward", forward, cache=False)
+        self._uniform3f("uRight", right, cache=False)
+        self._uniform3f("uUp", up, cache=False)
+        self._uniform2f("uViewport", width, height)
+        self._uniform1f("uTanHalfFov", math.tan(math.radians(float(settings["fov"])) * .5))
         scalar_names = {
             "uViewRange": "viewrange", "uDensityMean": "density_mean",
             "uLogMin": "density_lmin", "uLogMax": "density_lmax",
@@ -547,15 +628,13 @@ class GpuRealtimePreview:
             "uGalaxyTime": "galaxy_time", "uPatternSpeed": "galaxy_pattern_speed",
         }
         for uniform, key in scalar_names.items():
-            self.glUniform1f(self._uniform(uniform), float(settings.get(key, 0.0)))
+            self._uniform1f(uniform, float(settings.get(key, 0.0)))
         # As in the settled CPU high-detail path, the full resident
         # representative set remains visible. The display sample controls the
         # formal renderer; realtime geometry never becomes sparse while moving.
-        self.glUniform1f(self._uniform("uSample"), 1.0)
-        self.glUniform1f(self._uniform("uWebParity"),
-                         1.0 if bool(settings.get("web_parity", False)) else 0.0)
-        self.glUniform1f(self._uniform("uGalaxy"),
-                         1.0 if bool(settings.get("galaxy_mode", False)) else 0.0)
+        self._uniform1f("uSample", 1.0)
+        self._uniform1f("uWebParity", 1.0 if bool(settings.get("web_parity", False)) else 0.0)
+        self._uniform1f("uGalaxy", 1.0 if bool(settings.get("galaxy_mode", False)) else 0.0)
         effective_source = (max(1.0, float(settings.get("source_particle_count", self.count))) *
                             max(.05, min(1.0, float(settings.get("sample", 1.0)))))
         representation_ratio = effective_source / max(1, self.count)
@@ -563,32 +642,33 @@ class GpuRealtimePreview:
         # a screen-composited structure layer. Fold their energy into the GPU
         # splat alpha while keeping the density spine native-resolution sharp.
         energy_gain = max(1.0, min(16.0, 1.8 * representation_ratio ** .55))
-        self.glUniform1f(self._uniform("uEnergyGain"), energy_gain)
-        self.glUniform1f(self._uniform("uContinuous"), 1.0 if settings["continuous"] else 0.0)
-        self.glUniform2f(self._uniform("uAlphaX"), float(settings["alpha_x1"]),
-                         float(settings["alpha_x2"]))
-        self.glUniform4f(self._uniform("uAlphaY"), float(settings["alpha_y0"]),
-                         float(settings["alpha_y1"]), float(settings["alpha_y2"]),
-                         float(settings["alpha_y3"]))
+        self._uniform1f("uEnergyGain", energy_gain)
+        self._uniform1f("uContinuous", 1.0 if settings["continuous"] else 0.0)
+        self._uniform2f("uAlphaX", settings["alpha_x1"], settings["alpha_x2"])
+        self._uniform4f("uAlphaY", (settings["alpha_y0"], settings["alpha_y1"],
+                                    settings["alpha_y2"], settings["alpha_y3"]))
         colors = list(settings["colors"])[:8]
-        self.glUniform1i(self._uniform("uColorCount"), len(colors))
+        self._uniform1i("uColorCount", len(colors))
         for index, (position, color) in enumerate(colors):
-            self.glUniform1f(self._uniform(f"uColorPos[{index}]"), float(position))
-            self.glUniform3f(self._uniform(f"uColor[{index}]"), *map(float, color))
-        focuses = (np.asarray(focus_points, dtype=np.float32).reshape(-1, 3)
-                   if focus_points is not None else np.empty((0, 3), dtype=np.float32))
-        focuses = np.ascontiguousarray(focuses[np.all(np.isfinite(focuses), axis=1)][:16])
-        self.glUniform1i(self._uniform("uFocusCount"), len(focuses))
-        if len(focuses):
-            self.glUniform3fv(self._uniform("uFocus[0]"), len(focuses),
-                              focuses.ctypes.data_as(ctypes.POINTER(ctypes.c_float)))
+            self._uniform1f(f"uColorPos[{index}]", position)
+            self._uniform3f(f"uColor[{index}]", color)
+        focus_key = None if focus_points is None else (id(focus_points), len(focus_points))
+        if focus_key != self.focus_data_key:
+            focuses = (np.asarray(focus_points, dtype=np.float32).reshape(-1, 3)
+                       if focus_points is not None else np.empty((0, 3), dtype=np.float32))
+            focuses = np.ascontiguousarray(focuses[np.all(np.isfinite(focuses), axis=1)][:16])
+            self._uniform1i("uFocusCount", len(focuses))
+            if len(focuses):
+                self.glUniform3fv(self._uniform("uFocus[0]"), len(focuses),
+                                  focuses.ctypes.data_as(ctypes.POINTER(ctypes.c_float)))
+            self.focus_data_key = focus_key
         # Wide luminous volume first, sharp density structure second. Both are
         # full-resolution GPU passes over the same resident particle buffer.
         self.glBlendFunc(GL_ONE, GL_ONE)
-        self.glUniform1f(self._uniform("uPass"), 1.0)
+        self._uniform1f("uPass", 1.0, cache=False)
         self.glDrawArrays(GL_POINTS, 0, self.count)
         self.glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA)
-        self.glUniform1f(self._uniform("uPass"), 0.0)
+        self._uniform1f("uPass", 0.0, cache=False)
         self.glDrawArrays(GL_POINTS, 0, self.count)
         self.gdi32.SwapBuffers(self.hdc)
         self.last_size = (width, height)
@@ -613,6 +693,8 @@ class GpuRealtimePreview:
             self._make_current()
             if getattr(self, "vbo", None) and self.vbo.value:
                 self.glDeleteBuffers(1, ctypes.byref(self.vbo))
+            if getattr(self, "metadata_vbo", None) and self.metadata_vbo.value:
+                self.glDeleteBuffers(1, ctypes.byref(self.metadata_vbo))
             if getattr(self, "vao", None) and self.vao.value:
                 self.glDeleteVertexArrays(1, ctypes.byref(self.vao))
             if getattr(self, "program", 0):
@@ -623,6 +705,12 @@ class GpuRealtimePreview:
         except (OSError, GpuPreviewError):
             pass
         finally:
+            if getattr(self, "timer_period_active", False):
+                try:
+                    self.winmm.timeEndPeriod(1)
+                except OSError:
+                    pass
+                self.timer_period_active = False
             try:
                 if getattr(self, "hdc", None) and getattr(self, "hwnd", None):
                     self.user32.ReleaseDC(self.hwnd, self.hdc)

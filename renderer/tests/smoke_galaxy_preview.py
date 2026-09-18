@@ -31,6 +31,9 @@ def main() -> int:
     scene = generate_galaxy(GalaxyParameters(stars=110_000, gas=40_000, dust=44_000,
                                               hii_regions=300, seed=20260919))
     preview.upload(scene.positions, scene.brightness, (scene.particle_count,), scene.metadata)
+    expected_stream_bytes = scene.particle_count * 4 * np.dtype(np.float32).itemsize
+    if preview.position_buffer_bytes != expected_stream_bytes or preview.metadata_buffer_bytes != expected_stream_bytes:
+        raise RuntimeError("galaxy GPU streams are not compact float4 buffers")
     logs = np.sort(np.log(np.maximum(scene.brightness, 1e-12)))
     settings = {
         "roll": 0.0, "fov": 58.0, "viewrange": 600.0,

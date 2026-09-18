@@ -19,6 +19,7 @@ def main() -> None:
         window = RenderWindow()
     finally:
         RenderWindow.show_session_picker = original_picker
+    window.preview_refresh_rate_var.set(120)
     result: dict[str, float] = {}
 
     def enter_galaxy() -> None:
@@ -53,4 +54,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-

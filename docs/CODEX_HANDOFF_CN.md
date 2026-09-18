@@ -13,7 +13,7 @@ git log -5 --oneline --decorate
 Get-Content .\VERSION
 ```
 
-预期基线：`main` 包含 `v1.6.0` 的程序化星系模式。先阅读根目录 `AGENTS.md`，再根据任务定位源码；不要先重写架构或重新生成缓存。
+预期基线：`main` 包含 `v1.6.1` 的程序化星系模式与无画质降级的自由浏览性能优化。先阅读根目录 `AGENTS.md`，再根据任务定位源码；不要先重写架构或重新生成缓存。
 
 ## 当前产品状态
 
@@ -87,15 +87,16 @@ Get-Content .\VERSION
 
 ## 当前验证基线
 
-`v1.6.0` 最后在以下环境验证：
+`v1.6.1` 最后在以下环境验证：
 
 - Windows 11 x64，build 26200；
 - NVIDIA GeForce RTX 3070 8 GiB，驱动 591.86，Compute Capability 8.6；
 - CUDA Toolkit 13.1；
 - Python 3.12.14、PyInstaller 6.16.0、Inno Setup 6.7.3；
 - OptiX smoke：`64×64 checksum=1133760`；
-- 宇宙网 GUI GPU 集成测试：约 57 FPS；程序化星系默认约 34 万粒子、约 59 FPS；
-- 星系 WGL 动态抓帧：21.7 万粒子约 0.5–4.5 ms，时间 uniform 画面差异检查通过；
+- 宇宙网 GUI GPU 集成测试：约 64 FPS；程序化星系默认约 34 万粒子、约 64 FPS；
+- 星系 WGL 动态抓帧：21.7 万粒子约 0.12 ms CPU 提交时间，时间 uniform 画面差异检查通过；
+- 90 万宇宙网粒子的主 GPU 流为 14.4 MB（旧 8-float 交错流为 28.8 MB），纯 WGL CPU 提交压测约 6,185 FPS；
 - 90 万常驻粒子纯 GPU smoke 的吞吐结果只用于回归，不等于真实 UI 帧率。
 
 ## 已知边界

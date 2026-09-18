@@ -20,6 +20,9 @@ def main() -> None:
         window = RenderWindow()
     finally:
         RenderWindow.show_session_picker = original_picker
+    # Exercise the new high-refresh default even when the developer machine
+    # has an older persisted 60 Hz controller preference.
+    window.preview_refresh_rate_var.set(120)
     result: dict[str, float] = {}
     hud_probe: dict[str, int] = {}
     settings_probe: dict[str, object] = {}
