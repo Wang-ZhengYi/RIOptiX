@@ -15,3 +15,12 @@ Particle datasets, including KUN Simulation-derived data, are not included in th
 ## FFmpeg and bundled runtimes
 
 Release builds may bundle FFmpeg and Microsoft Visual C++ runtime components under their respective licenses. Build and release maintainers are responsible for retaining the applicable third-party notices when redistributing binaries.
+
+## Galaxy density-wave reference
+
+The procedural galaxy mode is an original three-dimensional RIOptiX implementation informed by the density-wave and radius-dependent elliptical-orbit construction demonstrated in **Galaxy-Renderer-Typescript**, copyright Ingo Berg (beltoforion), published with MIT package metadata:
+
+- https://github.com/beltoforion/Galaxy-Renderer-Typescript
+- https://beltoforion.de/en/spiral_galaxy_renderer/
+
+RIOptiX adds its own vectorized radial sampler, explicit multi-arm density weighting, Gaussian component scale heights, GPU material metadata, HII volumes and GPU orbital animation. No third-party data or compiled code is bundled.

@@ -20,6 +20,7 @@ from tkinter import colorchooser, filedialog, messagebox, ttk
 import numpy as np
 from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageTk
 
+from galaxy_scene import GalaxyParameters, generate_galaxy
 from gpu_preview import GpuPreviewError, GpuRealtimePreview
 from particle_cache import cache_matches_lod, prepare_particle_cache
 from particle_import import (ParticleImportError, inspect_particle_source,
@@ -148,9 +149,17 @@ ZH_EN = {
     "路径录制中": "Recording path", "路径已保存": "Path saved",
     "关键帧文件": "Keyframe file", "预设路径": "Preset path", "自由操作": "Free camera",
     "连续结构": "Continuous structure", "离散粒子": "Discrete particles", "Windows 兼容 · H.264": "Windows compatible · H.264",
+    "场景  /  SCENE": "SCENE", "暗物质宇宙网": "Dark-matter cosmic web",
+    "程序化星系": "Procedural galaxy", "星系参数  /  GALAXY": "GALAXY PARAMETERS",
+    "星系半径": "Galaxy radius", "核球半径": "Bulge radius", "旋臂数量": "Spiral arms",
+    "缠绕系数": "Winding", "盘面厚度": "Disc thickness", "恒星数量": "Stars",
+    "气体数量": "Gas", "尘埃数量": "Dust", "HII 区数量": "HII regions",
+    "轨道速度": "Orbital speed", "密度波速度": "Pattern speed", "动态旋转": "Animate",
+    "重新生成": "Regenerate", "程序化生成 · 不需要数据文件": "Procedural · no data file required",
+    "场景": "Scene",
 }
 EN_ZH = {english: chinese for chinese, english in ZH_EN.items()}
-OPTION_EN = {key: ZH_EN[key] for key in ("关键帧文件", "预设路径", "自由操作", "连续结构", "离散粒子", "Windows 兼容 · H.264", "桌面原生")}
+OPTION_EN = {key: ZH_EN[key] for key in ("关键帧文件", "预设路径", "自由操作", "连续结构", "离散粒子", "Windows 兼容 · H.264", "桌面原生", "暗物质宇宙网", "程序化星系")}
 
 
 def load_hardware_profile() -> dict[str, object]:
@@ -357,6 +366,25 @@ class RenderWindow:
         self.data_path: Path | None = None
         self.output_path: Path | None = None
         self.startup_cancelled = False
+        self.scene_mode_var = tk.StringVar(value="暗物质宇宙网")
+        self.galaxy_radius_var = tk.DoubleVar(value=120.0)
+        self.galaxy_core_var = tk.DoubleVar(value=30.0)
+        self.galaxy_arms_var = tk.IntVar(value=4)
+        self.galaxy_winding_var = tk.DoubleVar(value=5.4)
+        self.galaxy_thickness_var = tk.DoubleVar(value=.028)
+        self.galaxy_stars_var = tk.IntVar(value=170_000)
+        self.galaxy_gas_var = tk.IntVar(value=62_000)
+        self.galaxy_dust_var = tk.IntVar(value=72_000)
+        self.galaxy_hii_var = tk.IntVar(value=520)
+        self.galaxy_rotation_var = tk.DoubleVar(value=.035)
+        self.galaxy_pattern_var = tk.DoubleVar(value=.012)
+        self.galaxy_animate_var = tk.BooleanVar(value=True)
+        self.galaxy_seed_var = tk.IntVar(value=731947)
+        self.galaxy_metadata: np.ndarray | None = None
+        self.galaxy_data_key: tuple[object, ...] | None = None
+        self.galaxy_epoch = time.monotonic()
+        self.active_scene_mode = "暗物质宇宙网"
+        self.scene_visual_states: dict[str, dict[str, object]] = {}
         self.record_mode_var = tk.StringVar(value="自由操作")
         self.cam_x_var = tk.DoubleVar(value=188.36)
         self.cam_y_var = tk.DoubleVar(value=151.50)
@@ -545,7 +573,9 @@ class RenderWindow:
             self.startup_cancelled = True
             self.root.destroy()
             return
-        if self.csv_path:
+        if self.is_galaxy_mode():
+            self.on_scene_mode_changed()
+        elif self.csv_path:
             self.load_frame_range()
             self.load_panel_from_csv()
             self.read_current_camera(schedule=False)
@@ -656,12 +686,15 @@ class RenderWindow:
         self.mode_box.configure(values=tuple(self.localized_option(value) for value in ("连续结构", "离散粒子")))
         self.workflow_box.configure(values=tuple(self.localized_option(value) for value in ("关键帧文件", "预设路径", "自由操作")))
         self.range_box.configure(values=(self.localized_option("Windows 兼容 · H.264"), "HDR10 · HEVC Main10"))
+        self.scene_mode_box.configure(values=tuple(self.localized_option(value) for value in
+                                                   ("暗物质宇宙网", "程序化星系")))
         self.fullscreen_resolution_box.configure(
             values=(self.localized_option("桌面原生"), "1280x720", "1920x1080", "2560x1440", "3840x2160"))
         self.mode_var.set(self.localized_option(self.mode_var.get()))
         self.record_mode_var.set(self.localized_option(self.record_mode_var.get()))
         self.dynamic_range_var.set(self.localized_option(self.dynamic_range_var.get()))
         self.fullscreen_resolution_var.set(self.localized_option(self.fullscreen_resolution_var.get()))
+        self.scene_mode_var.set(self.localized_option(self.scene_mode_var.get()))
         try:
             self.preview.itemconfigure("placeholder", text=self.translate_text("拖动时间轴或调整参数生成预览"))
         except tk.TclError:
@@ -865,6 +898,54 @@ class RenderWindow:
         language_box = ttk.Combobox(brand, textvariable=self.language_var, values=("中文", "English"),
                                     state="readonly", width=9)
         language_box.pack(side="right", pady=(1, 0)); language_box.bind("<<ComboboxSelected>>", self.apply_language)
+
+        scene_panel = section("场景  /  SCENE", True)
+        scene_row = tk.Frame(scene_panel, bg=card); scene_row.pack(fill="x", pady=2)
+        tk.Label(scene_row, text="场景", width=11, anchor="w", fg="#8192b0", bg=card).pack(side="left")
+        self.scene_mode_box = ttk.Combobox(
+            scene_row, textvariable=self.scene_mode_var,
+            values=("暗物质宇宙网", "程序化星系"), state="readonly", width=22,
+        )
+        self.scene_mode_box.pack(side="left", fill="x", expand=True)
+        self.scene_mode_box.bind("<<ComboboxSelected>>", self.on_scene_mode_changed)
+
+        galaxy_panel = section("星系参数  /  GALAXY", False)
+        tk.Label(galaxy_panel, text="密度波椭圆轨道 · 高斯盘 · 恒星 / 气体 / 尘埃 / HII",
+                 fg="#58718e", bg=card, anchor="w", font=("Microsoft YaHei UI", 8)).pack(
+                     fill="x", pady=(0, 4))
+        slider(galaxy_panel, "星系半径", self.galaxy_radius_var, 40, 300, 5,
+               self.regenerate_galaxy)
+        slider(galaxy_panel, "核球半径", self.galaxy_core_var, 5, 100, 1,
+               self.regenerate_galaxy)
+        arms_row = tk.Frame(galaxy_panel, bg=card); arms_row.pack(fill="x", pady=2)
+        tk.Label(arms_row, text="旋臂数量", width=11, anchor="w", fg="#8192b0", bg=card).pack(side="left")
+        arms_box = ttk.Combobox(arms_row, textvariable=self.galaxy_arms_var,
+                                values=(1, 2, 3, 4, 5, 6, 7, 8), state="readonly", width=7)
+        arms_box.pack(side="left")
+        arms_box.bind("<<ComboboxSelected>>", lambda _event: self.regenerate_galaxy())
+        slider(galaxy_panel, "缠绕系数", self.galaxy_winding_var, .5, 10, .1,
+               self.regenerate_galaxy)
+        slider(galaxy_panel, "盘面厚度", self.galaxy_thickness_var, .005, .12, .001,
+               self.regenerate_galaxy)
+        slider(galaxy_panel, "恒星数量", self.galaxy_stars_var, 30_000, 500_000, 10_000,
+               self.regenerate_galaxy)
+        slider(galaxy_panel, "气体数量", self.galaxy_gas_var, 0, 200_000, 5_000,
+               self.regenerate_galaxy)
+        slider(galaxy_panel, "尘埃数量", self.galaxy_dust_var, 0, 240_000, 5_000,
+               self.regenerate_galaxy)
+        slider(galaxy_panel, "HII 区数量", self.galaxy_hii_var, 0, 2_000, 20,
+               self.regenerate_galaxy)
+        slider(galaxy_panel, "轨道速度", self.galaxy_rotation_var, 0, .20, .005,
+               self.regenerate_galaxy)
+        slider(galaxy_panel, "密度波速度", self.galaxy_pattern_var, -.10, .10, .002,
+               self.schedule_preview)
+        galaxy_flags = tk.Frame(galaxy_panel, bg=card); galaxy_flags.pack(fill="x", pady=(5, 0))
+        ttk.Checkbutton(galaxy_flags, text="动态旋转", variable=self.galaxy_animate_var,
+                        command=self.toggle_galaxy_animation).pack(side="left")
+        ttk.Button(galaxy_flags, text="重新生成", command=self.regenerate_galaxy).pack(side="left", padx=8)
+        self.galaxy_count_label = tk.Label(galaxy_flags, text="", fg="#55d7ff", bg=card,
+                                           font=("Consolas", 8))
+        self.galaxy_count_label.pack(side="right")
 
         camera_panel = section("摄像机  /  CAMERA", True)
         def vector_row(parent: tk.Frame, label: str, variables: tuple[tk.Variable, ...], command) -> None:
@@ -1362,6 +1443,88 @@ class RenderWindow:
                 return companion
         return source if source.is_file() else None
 
+    def is_galaxy_mode(self) -> bool:
+        return self.canonical_option(self.scene_mode_var.get()) == "程序化星系"
+
+    def galaxy_parameters(self) -> GalaxyParameters:
+        return GalaxyParameters(
+            radius=self.galaxy_radius_var.get(), core_radius=self.galaxy_core_var.get(),
+            arms=self.galaxy_arms_var.get(), winding=self.galaxy_winding_var.get(),
+            disk_sigma=self.galaxy_thickness_var.get(), stars=self.galaxy_stars_var.get(),
+            gas=self.galaxy_gas_var.get(), dust=self.galaxy_dust_var.get(),
+            hii_regions=self.galaxy_hii_var.get(), seed=self.galaxy_seed_var.get(),
+            rotation_speed=self.galaxy_rotation_var.get(),
+            pattern_speed=self.galaxy_pattern_var.get(),
+        ).normalized()
+
+    def galaxy_parameters_key(self) -> tuple[object, ...]:
+        p = self.galaxy_parameters()
+        return (p.radius, p.core_radius, p.arms, p.winding, p.disk_sigma,
+                p.stars, p.gas, p.dust, p.hii_regions, p.hii_particles,
+                p.seed, p.rotation_speed)
+
+    def regenerate_galaxy(self) -> None:
+        self.galaxy_data_key = None
+        if self.is_galaxy_mode():
+            self.realtime_points = self.realtime_density = self.galaxy_metadata = None
+            self.gpu_preview_data_key = None
+            self.request_realtime_preview(immediate=True)
+
+    def toggle_galaxy_animation(self) -> None:
+        self.galaxy_epoch = time.monotonic()
+        self.schedule_preview()
+
+    def capture_scene_visual_state(self) -> dict[str, object]:
+        camera, target = self.camera_values()
+        return {
+            "camera": camera, "target": target, "fov": self.cam_fov_var.get(),
+            "roll": self.cam_roll_var.get(), "view": self.view_var.get(),
+            "point": self.point_var.get(), "opacity": self.opacity_var.get(),
+            "iso": self.iso_var.get(), "bloom_strength": self.bloom_strength_var.get(),
+            "bloom_radius": self.bloom_radius_var.get(),
+            "bloom_threshold": self.bloom_threshold_var.get(),
+            "render_mode": self.canonical_option(self.mode_var.get()),
+        }
+
+    def restore_scene_visual_state(self, state: dict[str, object]) -> None:
+        self.set_camera_values(tuple(state["camera"]), tuple(state["target"]), False)
+        self.cam_fov_var.set(state["fov"]); self.cam_roll_var.set(state["roll"])
+        self.view_var.set(state["view"]); self.point_var.set(state["point"])
+        self.opacity_var.set(state["opacity"]); self.iso_var.set(state["iso"])
+        self.bloom_strength_var.set(state["bloom_strength"])
+        self.bloom_radius_var.set(state["bloom_radius"])
+        self.bloom_threshold_var.set(state["bloom_threshold"])
+        self.mode_var.set(self.localized_option(str(state["render_mode"])))
+
+    def on_scene_mode_changed(self, _event=None) -> None:
+        self.stop(silent=True)
+        next_scene = self.canonical_option(self.scene_mode_var.get())
+        if next_scene != self.active_scene_mode:
+            self.scene_visual_states[self.active_scene_mode] = self.capture_scene_visual_state()
+            self.active_scene_mode = next_scene
+            self.gamepad_hud_index = 0
+        galaxy = next_scene == "程序化星系"
+        self.invalidate_preview_cache(reload_particles=True)
+        self.galaxy_metadata = None
+        self.galaxy_data_key = None
+        self.galaxy_epoch = time.monotonic()
+        saved = self.scene_visual_states.get(next_scene)
+        if saved:
+            self.restore_scene_visual_state(saved)
+        elif galaxy:
+            radius = self.galaxy_radius_var.get()
+            self.set_camera_values((0.0, radius * 1.28, radius * 1.42), (0.0, 0.0, 0.0), False)
+            self.view_var.set(max(500.0, radius * 4.0))
+            self.point_var.set(.85)
+            self.opacity_var.set(.64)
+            self.iso_var.set(108.0)
+            self.bloom_strength_var.set(.52)
+            self.bloom_radius_var.set(.46)
+            self.bloom_threshold_var.set(.48)
+            self.mode_var.set(self.localized_option("离散粒子"))
+        self.start_btn.configure(state="normal" if self.can_start_render() else "disabled")
+        self.request_realtime_preview(immediate=True)
+
     @staticmethod
     def _load_realtime_particles(source: Path, focus_points: np.ndarray | None = None) -> tuple[
             np.ndarray, np.ndarray, float, np.ndarray, int]:
@@ -1446,6 +1609,39 @@ class RenderWindow:
         return points, density, max(1e-12, float(density_mean)), log_reference, int(source_count)
 
     def ensure_realtime_data(self) -> None:
+        if self.is_galaxy_mode():
+            key = self.galaxy_parameters_key()
+            if (self.realtime_points is not None and self.galaxy_metadata is not None and
+                    self.galaxy_data_key == key):
+                return
+            if self.realtime_loading:
+                return
+            self.realtime_loading = True
+            parameters = self.galaxy_parameters()
+
+            def load_galaxy() -> None:
+                try:
+                    scene = generate_galaxy(parameters)
+                    self.realtime_points = scene.positions
+                    self.realtime_density = scene.brightness
+                    self.galaxy_metadata = scene.metadata
+                    self.realtime_density_mean = float(np.mean(scene.brightness))
+                    self.realtime_log_reference = np.sort(np.log(np.maximum(
+                        scene.brightness[::max(1, len(scene.brightness) // 200_000)], 1e-12)))
+                    self.realtime_source_count = scene.particle_count
+                    self.realtime_source = None
+                    self.galaxy_data_key = key
+                    self.gpu_preview_data_key = None
+                    self.events.put((self.generation,
+                                     f"__GALAXY_READY__{scene.particle_count}"))
+                except (ValueError, MemoryError) as exc:
+                    self.events.put((self.generation, f"程序化星系生成失败：{exc}"))
+                finally:
+                    self.realtime_loading = False
+                    self.realtime_pending = True
+
+            threading.Thread(target=load_galaxy, name="RIOptiX-galaxy-data", daemon=True).start()
+            return
         source = self._preview_particle_source()
         if self.realtime_points is None:
             self.realtime_points, self.realtime_density = self._synthetic_web_sample()
@@ -1464,6 +1660,7 @@ class RenderWindow:
                  self.realtime_log_reference, self.realtime_source_count) = self._load_realtime_particles(
                     source, focus_points if len(focus_points) else None)
                 self.realtime_source = source
+                self.galaxy_metadata = None
             except (OSError, ValueError, MemoryError, ParticleImportError):
                 pass
             finally:
@@ -1777,6 +1974,9 @@ class RenderWindow:
                 density_lmax = density_lmin + 1.0
         else:
             density_lmin, density_lmax = 0.0, 1.0
+        galaxy_mode = self.is_galaxy_mode()
+        galaxy_time = ((time.monotonic() - self.galaxy_epoch)
+                       if galaxy_mode and self.galaxy_animate_var.get() else 0.0)
         return {
             "fov": self.cam_fov_var.get(), "roll": self.cam_roll_var.get(),
             "viewrange": self.view_var.get(), "iso": self.iso_var.get(),
@@ -1802,6 +2002,8 @@ class RenderWindow:
             "halo_marker": self.halo_marker_var.get(),
             "halo": (self.halo_x_var.get(), self.halo_y_var.get(), self.halo_z_var.get()),
             "preview_width_cap": self.realtime_preview_width_cap(),
+            "galaxy_mode": galaxy_mode, "galaxy_time": galaxy_time,
+            "galaxy_pattern_speed": self.galaxy_pattern_var.get(),
         }
 
     @staticmethod
@@ -1947,9 +2149,10 @@ class RenderWindow:
             return
         try:
             self._show_gpu_surface(True)
-            key = (id(points), id(density), len(points))
+            metadata = self.galaxy_metadata if self.is_galaxy_mode() else None
+            key = (id(points), id(density), id(metadata), len(points))
             if key != self.gpu_preview_data_key:
-                self.gpu_preview.upload(points, density, key)
+                self.gpu_preview.upload(points, density, key, metadata)
                 self.gpu_preview_data_key = key
             width = max(2, self.gpu_surface.winfo_width())
             height = max(2, self.gpu_surface.winfo_height())
@@ -2347,7 +2550,9 @@ class RenderWindow:
         return held
 
     def hud_items(self) -> list[tuple[str, tk.Variable, object]]:
-        return [
+        items: list[tuple[str, tk.Variable, object]] = [
+            ("场景", self.scene_mode_var,
+             (self.localized_option("暗物质宇宙网"), self.localized_option("程序化星系"))),
             ("渲染后端", self.backend_var, ("optix", "cuda")),
             ("渲染模式", self.mode_var, (self.localized_option("连续结构"), self.localized_option("离散粒子"))),
             ("ISO", self.iso_var, (1.0, 400.0, 1.0)),
@@ -2375,6 +2580,23 @@ class RenderWindow:
             ("震动强度", self.gamepad_vibration_strength_var, (0.0, 1.0, .05)),
             ("全屏预览", self.fullscreen_preview_var, (False, True)),
         ]
+        if self.is_galaxy_mode():
+            galaxy_items: list[tuple[str, tk.Variable, object]] = [
+                ("星系半径", self.galaxy_radius_var, (40.0, 300.0, 5.0)),
+                ("核球半径", self.galaxy_core_var, (5.0, 100.0, 1.0)),
+                ("旋臂数量", self.galaxy_arms_var, (1.0, 8.0, 1.0)),
+                ("缠绕系数", self.galaxy_winding_var, (.5, 10.0, .1)),
+                ("盘面厚度", self.galaxy_thickness_var, (.005, .12, .001)),
+                ("恒星数量", self.galaxy_stars_var, (30_000.0, 500_000.0, 10_000.0)),
+                ("气体数量", self.galaxy_gas_var, (0.0, 200_000.0, 5_000.0)),
+                ("尘埃数量", self.galaxy_dust_var, (0.0, 240_000.0, 5_000.0)),
+                ("HII 区数量", self.galaxy_hii_var, (0.0, 2_000.0, 20.0)),
+                ("轨道速度", self.galaxy_rotation_var, (0.0, .20, .005)),
+                ("密度波速度", self.galaxy_pattern_var, (-.10, .10, .002)),
+                ("动态旋转", self.galaxy_animate_var, (False, True)),
+            ]
+            items[3:3] = galaxy_items
+        return items
 
     def handle_hud_buttons(self, pressed: int) -> None:
         if not pressed:
@@ -2419,6 +2641,17 @@ class RenderWindow:
                 self.gamepad_hud_editing = False
         if label == "全屏预览" and value_changed:
             self.apply_preview_fullscreen()
+        if value_changed and variable is self.scene_mode_var:
+            self.gamepad_hud_editing = False
+            self.on_scene_mode_changed()
+        elif value_changed and variable in (
+                self.galaxy_radius_var, self.galaxy_core_var, self.galaxy_arms_var,
+                self.galaxy_winding_var, self.galaxy_thickness_var,
+                self.galaxy_stars_var, self.galaxy_gas_var, self.galaxy_dust_var,
+                self.galaxy_hii_var, self.galaxy_rotation_var):
+            self.regenerate_galaxy()
+        elif value_changed and variable is self.galaxy_animate_var:
+            self.toggle_galaxy_animation()
         self.draw_gamepad_overlay()
 
     def apply_gamepad_camera(self, pad: XInputGamepad, dt: float,
@@ -2974,7 +3207,7 @@ class RenderWindow:
         """Startup asks only for particle data; CSV/output remain optional later."""
         dialog = tk.Toplevel(self.root)
         dialog.title("RIOptiX · 选择粒子数据")
-        dialog.geometry("760x300")
+        dialog.geometry("760x385")
         dialog.resizable(False, False)
         dialog.configure(bg="#07101a")
         dialog.transient(self.root)
@@ -2989,16 +3222,27 @@ class RenderWindow:
         recent_labels = [f"{Path(value).name}  ·  {value}" for value in recent_data]
         recent_var = tk.StringVar(value="")
         data_var = tk.StringVar(value="")
+        scene_var = tk.StringVar(value="dark_matter")
 
         card = tk.Frame(dialog, bg="#0d1622", highlightbackground="#263951", highlightthickness=1)
         card.pack(fill="both", expand=True, padx=22, pady=22)
-        tk.Label(card, text="选择粒子数据", bg="#0d1622", fg="#dce9f7",
+        tk.Label(card, text="选择场景", bg="#0d1622", fg="#dce9f7",
                  font=("Microsoft YaHei UI", 17, "bold")).pack(anchor="w", padx=20, pady=(17, 2))
-        tk.Label(card, text="启动时只需要数据文件；进入主界面后仍可选择 CSV 和视频路径。",
+        tk.Label(card, text="宇宙网需要粒子数据；程序化星系可直接生成并进入自由游览。",
                  bg="#0d1622", fg="#7187a4", font=("Microsoft YaHei UI", 9)).pack(
                      anchor="w", padx=20, pady=(0, 13))
 
         form = tk.Frame(card, bg="#0d1622"); form.pack(fill="x", padx=20)
+        scene_row = tk.Frame(form, bg="#0d1622"); scene_row.pack(fill="x", pady=4)
+        tk.Label(scene_row, text="场景模式", width=11, anchor="w", bg="#0d1622",
+                 fg="#8192b0").pack(side="left")
+        ttk.Radiobutton(scene_row, text="暗物质宇宙网", variable=scene_var,
+                        value="dark_matter").pack(side="left")
+        ttk.Radiobutton(scene_row, text="程序化星系", variable=scene_var,
+                        value="galaxy").pack(side="left", padx=(12, 0))
+        tk.Label(scene_row, text="密度波 · 高斯盘 · GPU 动态",
+                 bg="#0d1622", fg="#55d7ff", font=("Consolas", 8)).pack(side="right")
+        recent_box = None
         if recent_labels:
             recent_row = tk.Frame(form, bg="#0d1622"); recent_row.pack(fill="x", pady=4)
             tk.Label(recent_row, text="最近数据", width=11, anchor="w", bg="#0d1622",
@@ -3012,7 +3256,8 @@ class RenderWindow:
         data_row = tk.Frame(form, bg="#0d1622"); data_row.pack(fill="x", pady=4)
         tk.Label(data_row, text="粒子数据", width=11, anchor="w", bg="#0d1622",
                  fg="#8192b0").pack(side="left")
-        ttk.Entry(data_row, textvariable=data_var, width=58).pack(side="left", fill="x", expand=True)
+        data_entry = ttk.Entry(data_row, textvariable=data_var, width=58)
+        data_entry.pack(side="left", fill="x", expand=True)
 
         def browse_data() -> None:
             value = filedialog.askopenfilename(
@@ -3024,7 +3269,8 @@ class RenderWindow:
             if value:
                 data_var.set(value)
 
-        ttk.Button(data_row, text="选择…", width=8, command=browse_data).pack(side="left", padx=(7, 0))
+        data_button = ttk.Button(data_row, text="选择…", width=8, command=browse_data)
+        data_button.pack(side="left", padx=(7, 0))
         status = tk.Label(card, text="", bg="#0d1622", fg="#ff6b7a", anchor="w",
                           font=("Microsoft YaHei UI", 9))
         status.pack(fill="x", padx=20, pady=(9, 0))
@@ -3032,19 +3278,37 @@ class RenderWindow:
         def confirm() -> None:
             data_text = data_var.get().strip()
             try:
-                if not data_text:
-                    raise ValueError("请选择粒子数据文件。")
-                schema = inspect_particle_source(Path(data_text))
                 output_text = self.output_var.get().strip() or str(DEFAULT_OUTPUT)
                 Path(output_text).parent.mkdir(parents=True, exist_ok=True)
-                self.apply_session_selection("自由操作", "", data_text, output_text, refresh=False)
-                self.remember_session("自由操作", "", data_text, output_text)
-                status.configure(text=f"已识别：{schema.description}", fg="#55d7ff")
+                if scene_var.get() == "galaxy":
+                    self.scene_mode_var.set(self.localized_option("程序化星系"))
+                    self.record_mode_var.set(self.localized_option("自由操作"))
+                    self.csv_var.set(""); self.data_var.set(""); self.output_var.set(output_text)
+                    self.sync_paths()
+                    status.configure(text="程序化星系已就绪，不需要外部数据。", fg="#55d7ff")
+                else:
+                    if not data_text:
+                        raise ValueError("请选择粒子数据文件。")
+                    schema = inspect_particle_source(Path(data_text))
+                    self.scene_mode_var.set(self.localized_option("暗物质宇宙网"))
+                    self.apply_session_selection("自由操作", "", data_text, output_text, refresh=False)
+                    self.remember_session("自由操作", "", data_text, output_text)
+                    status.configure(text=f"已识别：{schema.description}", fg="#55d7ff")
                 selected["ok"] = True
                 dialog.destroy()
             except (OSError, ValueError, ParticleImportError) as exc:
                 status.configure(text=str(exc), fg="#ff6b7a")
 
+        def update_scene_fields(*_args) -> None:
+            enabled = scene_var.get() == "dark_matter"
+            data_entry.configure(state="normal" if enabled else "disabled")
+            data_button.configure(state="normal" if enabled else "disabled")
+            if recent_box is not None:
+                recent_box.configure(state="readonly" if enabled else "disabled")
+            status.configure(text="" if enabled else "程序化生成 · 不需要数据文件", fg="#55d7ff")
+
+        scene_var.trace_add("write", update_scene_fields)
+        update_scene_fields()
         buttons = tk.Frame(card, bg="#0d1622"); buttons.pack(fill="x", padx=20, pady=(8, 16))
         ttk.Button(buttons, text="进入 RIOptiX", style="Accent.TButton", command=confirm).pack(side="right")
         ttk.Button(buttons, text="取消", command=dialog.destroy).pack(side="right", padx=8)
@@ -3294,6 +3558,12 @@ class RenderWindow:
         return self.canonical_option(self.record_mode_var.get()) != "关键帧文件" or bool(self.csv_path)
 
     def can_start_render(self) -> bool:
+        # The procedural galaxy is a realtime touring scene.  Native OptiX
+        # video rendering remains deliberately disabled until its component
+        # material buffer is supported by the offline backend; current-frame
+        # PNG export is available directly from the GPU preview.
+        if self.is_galaxy_mode():
+            return False
         return bool(self.data_path and self.output_path and self.camera_source_ready())
 
     def remember_current_session(self) -> None:
@@ -3653,6 +3923,12 @@ class RenderWindow:
     def start_preview(self) -> None:
         if self.mode == "render":
             return
+        if self.is_galaxy_mode():
+            self.galaxy_epoch = time.monotonic()
+            self.request_realtime_preview(immediate=True)
+            self.show_render_state("程序化星系 · GPU 实时预览", "#55d7ff")
+            self.root.after(1800, lambda: self.state.place_forget() if self.mode == "idle" else None)
+            return
         if self.mode == "preview":
             self.cancel_native_preview()
         if not self.validate_runtime(require_output=False):
@@ -3972,6 +4248,11 @@ class RenderWindow:
             while True:
                 token, line = self.events.get_nowait()
                 if token != self.generation:
+                    continue
+                if line.startswith("__GALAXY_READY__"):
+                    count = int(line.removeprefix("__GALAXY_READY__"))
+                    self.galaxy_count_label.configure(text=f"{count:,} particles")
+                    self.request_realtime_preview(immediate=True)
                     continue
                 if line.startswith("__EXIT__"):
                     code, finished_mode = int(line[8:]), self.mode

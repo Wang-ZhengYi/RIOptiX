@@ -1,11 +1,12 @@
 {
   "name": "rioptix",
-  "version": "1.5.4",
+  "version": "1.6.0",
   "private": true,
-  "description": "Private Windows CUDA/OptiX cosmic-web renderer",
+  "description": "Private Windows CUDA/OptiX cosmic-web and procedural-galaxy renderer",
   "scripts": {
     "test": "node renderer/tests/verify_fixes.mjs",
     "test:cache": "python renderer/tests/test_particle_cache_key.py",
-    "test:import": "python renderer/tests/test_particle_import.py"
+    "test:import": "python renderer/tests/test_particle_import.py",
+    "test:galaxy": "python renderer/tests/test_galaxy_scene.py"
   }
 }

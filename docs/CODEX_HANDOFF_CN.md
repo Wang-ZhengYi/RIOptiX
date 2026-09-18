@@ -1,6 +1,6 @@
 # RIOptiX Codex 跨设备开发交接
 
-更新日期：2026-09-03
+更新日期：2026-09-19
 
 这是一份经过整理的开发上下文，用于在另一台电脑上克隆私有仓库后继续使用 Codex 开发。它保留实现意图、约束和验证证据，但不包含原始聊天全文、本机凭据、临时文件路径或个人数据。
 
@@ -13,7 +13,7 @@ git log -5 --oneline --decorate
 Get-Content .\VERSION
 ```
 
-预期基线：`main` 包含 `v1.5.4`，该版本是 GitHub Latest Release。先阅读根目录 `AGENTS.md`，再根据任务定位源码；不要先重写架构或重新生成缓存。
+预期基线：`main` 包含 `v1.6.0` 的程序化星系模式。先阅读根目录 `AGENTS.md`，再根据任务定位源码；不要先重写架构或重新生成缓存。
 
 ## 当前产品状态
 
@@ -21,6 +21,7 @@ Get-Content .\VERSION
 | --- | --- |
 | 桌面程序 | Python/Tk 科技风 GUI，中文/英文切换 |
 | 实时预览 | WGL/OpenGL，代表粒子常驻 GPU，镜头和视觉参数以 uniform 更新 |
+| 场景 | 暗物质宇宙网；无需外部数据的程序化三维星系 |
 | 正式渲染 | C++/CUDA；OptiX 可选并为 GUI 默认请求，失败自动回退 CUDA |
 | 数据输入 | RIOptiX BIN、HDF5/H5、FIT/FITS、CSV/TSV、DAT、TXT |
 | 相机 | Blender 式鼠标、键盘、Xbox 手柄、局部坐标六自由度 |
@@ -32,7 +33,7 @@ Get-Content .\VERSION
 
 ### 启动与文件
 
-- 每次启动只要求选择粒子数据，也可从最近记录恢复。
+- 每次启动先选择场景；宇宙网要求粒子数据，程序化星系可直接进入。
 - CSV 和视频路径不是启动必填项；视频默认目录为用户 `Videos/RIOptiX_videos`，文件名格式为 `YYYY_MM_DD_HH_MM.mp4`。
 - 表格型粒子文件必须从表头识别 X/Y/Z；无法识别时明确报错，不能猜列序。
 - 路径和数据缓存覆盖更新，不无限堆叠。视频渲染使用临时图片帧；关闭软件时清理本次临时视频工作目录。
@@ -58,6 +59,8 @@ Get-Content .\VERSION
 
 核心艺术目标是蓝—青—白配色下清晰可读的宇宙网：近景能分辨 halo 内部层次；中景能看到节点相连；远景呈连续 filament/web，而不是均匀散粒或模糊光团。
 
+程序化星系的艺术目标是可进入、可环绕的立体盘系：暖白/蓝白恒星、蓝色气体、暖褐尘埃和粉红 HII 区必须可区分，旋臂应连续但不能成为刚性粒子管。其几何基于核球 + 指数盘、随半径转动的椭圆轨道密度波，并以不同高斯尺度高度扩展为三维。
+
 - 密度使用对数/肩部压缩，高密度亮度不能随 δ 线性无限增长。
 - `δ < -0.2` 是历史基准透明阈值，但最终值可由 GUI 或 CSV 动态控制。
 - alpha 使用可拖动曲线编辑器；高密度区域保持较高不透明度，减轻穿过粒子间隙看到后层斑点的闪烁。
@@ -72,6 +75,7 @@ Get-Content .\VERSION
 | --- | --- |
 | `app/render_gui.py` | GUI、会话选择、相机、时间轴、手柄、进度与渲染进程管理 |
 | `app/gpu_preview.py` | 原生 WGL/OpenGL 实时预览、GLSL 双通道结构/辉光 |
+| `app/galaxy_scene.py` | 星系径向分布、密度波、高斯盘、四类成分和 GPU 元数据生成 |
 | `app/particle_import.py` | 多格式粒子表识别、校验和内部 BIN 转换 |
 | `app/particle_cache.py` | 路径感知 LOD、焦点全采样、缓存键与覆盖式缓存 |
 | `renderer/src/cuda_splat_kernel.cu` | CUDA soft-splat、覆盖率、体积雾、辉光和 resolve |
@@ -83,14 +87,15 @@ Get-Content .\VERSION
 
 ## 当前验证基线
 
-`v1.5.4` 最后在以下环境验证：
+`v1.6.0` 最后在以下环境验证：
 
 - Windows 11 x64，build 26200；
 - NVIDIA GeForce RTX 3070 8 GiB，驱动 591.86，Compute Capability 8.6；
 - CUDA Toolkit 13.1；
-- Python 3.12.13、PyInstaller 6.16.0、Inno Setup 6.7.3；
+- Python 3.12.14、PyInstaller 6.16.0、Inno Setup 6.7.3；
 - OptiX smoke：`64×64 checksum=1133760`；
-- GUI GPU 集成测试：约 55–58 FPS；
+- 宇宙网 GUI GPU 集成测试：约 57 FPS；程序化星系默认约 34 万粒子、约 59 FPS；
+- 星系 WGL 动态抓帧：21.7 万粒子约 0.5–4.5 ms，时间 uniform 画面差异检查通过；
 - 90 万常驻粒子纯 GPU smoke 的吞吐结果只用于回归，不等于真实 UI 帧率。
 
 ## 已知边界
@@ -99,6 +104,7 @@ Get-Content .\VERSION
 - 软件未包含商业代码签名证书。Windows SmartScreen/企业应用控制是否信任取决于签名信誉和组织策略。
 - 粒子数据、参考截图、OptiX SDK、FFmpeg 工具源目录及构建工具不在 Git 中；新电脑需要按开发手册准备。
 - 实时 GPU 预览是 WGL/OpenGL，不是逐帧 OptiX。只有“渲染预览”和正式视频走 OptiX/CUDA 原生后端。
+- 程序化星系当前是 GPU 实时游览/PNG 导出模式；正式 OptiX/CUDA 视频材质管线仍只支持宇宙网。扩展时不能把四类星系成分压回单一 density 色表。
 - `dist/` 被忽略；可复现发布物应从源码重新构建，或从私有 GitHub Release 下载。
 
 ## 新任务接手清单

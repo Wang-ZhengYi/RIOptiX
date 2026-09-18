@@ -77,6 +77,7 @@ GL_PACK_ALIGNMENT = 0x0D05
 VERTEX_SHADER = r"""
 #version 330 compatibility
 layout(location=0) in vec4 particle;
+layout(location=1) in vec4 galactic;
 uniform vec3 uCamera;
 uniform vec3 uForward;
 uniform vec3 uRight;
@@ -95,11 +96,16 @@ uniform float uStructSize;
 uniform float uContinuous;
 uniform float uPass;
 uniform float uBloomRadius;
+uniform float uGalaxy;
+uniform float uGalaxyTime;
+uniform float uPatternSpeed;
 uniform int uFocusCount;
 uniform vec3 uFocus[16];
 varying float vDensityT;
 varying float vDistance;
 varying float vValid;
+varying float vComponent;
+varying float vTemperature;
 
 uint hash32(uint x) {
     x ^= x >> 16u; x *= 0x7feb352du; x ^= x >> 15u;
@@ -107,8 +113,19 @@ uint hash32(uint x) {
 }
 
 void main() {
-    vec3 rel = particle.xyz - uCamera;
-    rel -= round(rel / 250.0) * 250.0;
+    vec3 worldPosition = particle.xyz;
+    if (uGalaxy > 0.5) {
+        // Differential motion is evaluated entirely on the GPU, so a dynamic
+        // galaxy needs no per-frame particle upload.  A shared pattern term
+        // keeps the density-wave arms coherent while individual orbits move.
+        float angularSpeed = mix(galactic.z, uPatternSpeed, 0.72);
+        float angle = uGalaxyTime * angularSpeed;
+        float cosine = cos(angle), sine = sin(angle);
+        worldPosition.xz = mat2(cosine, -sine, sine, cosine) * worldPosition.xz;
+    }
+    vec3 rel = worldPosition - uCamera;
+    if (uGalaxy < 0.5)
+        rel -= round(rel / 250.0) * 250.0;
     float z = dot(rel, uForward);
     float distance = length(rel);
     bool focused = false;
@@ -119,7 +136,7 @@ void main() {
     }
     float random01 = float(hash32(uint(gl_VertexID))) / 4294967295.0;
     float contrast = particle.w / max(uDensityMean, 1e-12);
-    bool densityVisible = uWebParity > 0.5 || contrast - 1.0 >= uDeltaCutoff;
+    bool densityVisible = uGalaxy > 0.5 || uWebParity > 0.5 || contrast - 1.0 >= uDeltaCutoff;
     bool visible = z > 0.02 && distance <= uViewRange && densityVisible &&
                    (focused || random01 <= uSample);
     if (!visible) {
@@ -133,6 +150,8 @@ void main() {
     float py = dot(rel, uUp) / max(z * uTanHalfFov / aspect, 1e-5);
     gl_Position = vec4(px, py, 0.0, 1.0);
     float base = mix(uPointSize, uStructSize, uContinuous);
+    if (uGalaxy > 0.5)
+        base = uPointSize * max(.35, galactic.w);
     float projected = base * (uViewport.y/(2.0*uTanHalfFov)) / max(z, 0.2);
     // Continuous mode preserves a one-to-two-pixel density spine, matching
     // the CPU/OptiX structure layer. Projection-sized discs are reserved for
@@ -145,6 +164,8 @@ void main() {
                       max(uLogMax - uLogMin, 1e-6), 0.0, 1.0);
     vDistance = distance;
     vValid = 1.0;
+    vComponent = galactic.x;
+    vTemperature = galactic.y;
 }
 """
 
@@ -166,6 +187,7 @@ uniform float uWebParity;
 uniform float uEnergyGain;
 uniform float uSharpen;
 uniform float uSharpenRadius;
+uniform float uGalaxy;
 uniform vec2 uAlphaX;
 uniform vec4 uAlphaY;
 uniform int uColorCount;
@@ -174,6 +196,8 @@ uniform vec3 uColor[8];
 varying float vDensityT;
 varying float vDistance;
 varying float vValid;
+varying float vComponent;
+varying float vTemperature;
 
 float smooth01(float x) { x=clamp(x,0.0,1.0); return x*x*(3.0-2.0*x); }
 
@@ -207,20 +231,50 @@ void main() {
     float attenuation = mix(1.0, uBrightFloor, smooth01(distanceU));
     float colorT = mix(sqrt(vDensityT), vDensityT, uWebParity);
     vec3 color = colorMap(colorT) * attenuation * max(0.01,uIso/100.0);
-    color *= mix(1.0, 1.45, uWebParity);
+    if (uGalaxy > 0.5) {
+        if (vComponent < .5) {
+            vec3 warm = vec3(1.00, .62, .30);
+            vec3 solar = vec3(1.00, .93, .76);
+            vec3 hot = vec3(.68, .82, 1.00);
+            color = mix(mix(warm, solar, smooth01(vTemperature*1.7)), hot,
+                        smooth01((vTemperature-.52)/.48));
+        } else if (vComponent < 1.5) {
+            color = mix(vec3(.08, .25, .55), vec3(.20, .78, 1.00), vTemperature);
+        } else if (vComponent < 2.5) {
+            color = mix(vec3(.12, .045, .025), vec3(.48, .18, .07), vTemperature);
+        } else {
+            color = mix(vec3(1.00, .10, .22), vec3(1.00, .42, .72), vTemperature);
+        }
+        color *= attenuation * max(.04, uIso/100.0) * mix(.55, 1.45, vDensityT);
+    } else {
+        color *= mix(1.0, 1.45, uWebParity);
+    }
     color = color / (1.0 + color * max(0.0,uCompression-1.0) * 0.35);
     float alpha = alphaCurve(vDensityT) * uOpacity * uEnergyGain;
+    if (uGalaxy > 0.5) {
+        // Hundreds of thousands of overlapping stars must not saturate the
+        // whole disc.  Gas/dust stay faint and volumetric; compact HII knots
+        // retain enough energy to read through the stellar background.
+        float componentAlpha = vComponent < .5 ? .12 :
+                               (vComponent < 1.5 ? .10 :
+                               (vComponent < 2.5 ? .045 : .16));
+        alpha = componentAlpha * uOpacity * mix(.18, 1.0, vDensityT);
+    }
     alpha = mix(alpha, max(alpha, (.04 + vDensityT*(.90-.04))*uOpacity), uWebParity);
     if (uPass > 0.5) {
         float luminance = dot(color, vec3(0.2126,0.7152,0.0722));
         float brightSignal = max(luminance, vDensityT);
         float bright = smooth01((brightSignal-uBloomThreshold)/max(1.0-uBloomThreshold,0.05));
         float farBoost = 1.0 + uFarGlow * smooth01(vDistance/500.0);
+        if (uGalaxy > 0.5)
+            farBoost *= vComponent > 2.5 ? 1.8 : (vComponent < .5 ? 1.25 : 1.0);
         alpha *= exp(-mix(3.0,7.0,clamp(uGlowSharpness/10.0,0.0,1.0))*d2) *
                  uBloomStrength * farBoost * bright;
         gl_FragColor = vec4(color * alpha, alpha);
     } else {
         float sharp = mix(5.5,3.0,uContinuous) * (1.0 + 1.8*uSharpen);
+        if (uGalaxy > 0.5 && vComponent > .5 && vComponent < 2.5)
+            sharp *= .55;
         sharp /= max(0.55, uSharpenRadius * 0.5);
         alpha *= exp(-sharp*d2);
         gl_FragColor = vec4(color * alpha, alpha);
@@ -407,18 +461,26 @@ class GpuRealtimePreview:
         if not self.gl.wglMakeCurrent(self.hdc, self.context):
             raise GpuPreviewError("wglMakeCurrent failed")
 
-    def upload(self, points: np.ndarray, density: np.ndarray, key=None) -> None:
+    def upload(self, points: np.ndarray, density: np.ndarray, key=None,
+               metadata: np.ndarray | None = None) -> None:
         self._make_current()
-        packed = np.empty((len(points), 4), dtype=np.float32)
+        packed = np.zeros((len(points), 8), dtype=np.float32)
         packed[:, :3] = np.asarray(points, dtype=np.float32)
         packed[:, 3] = np.asarray(density, dtype=np.float32)
+        if metadata is not None:
+            values = np.asarray(metadata, dtype=np.float32)
+            if values.shape != (len(points), 4):
+                raise ValueError("galaxy metadata must have shape (particle_count, 4)")
+            packed[:, 4:] = values
         packed = np.ascontiguousarray(packed)
         self.glBindBuffer(GL_ARRAY_BUFFER, self.vbo.value)
         self.glBindVertexArray(self.vao.value)
         self.glBufferData(GL_ARRAY_BUFFER, packed.nbytes,
                           packed.ctypes.data_as(ctypes.c_void_p), GL_STATIC_DRAW)
         self.glEnableVertexAttribArray(0)
-        self.glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, 16, None)
+        self.glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, 32, None)
+        self.glEnableVertexAttribArray(1)
+        self.glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, 32, ctypes.c_void_p(16))
         self.count = len(packed)
         self.data_key = key
 
@@ -462,7 +524,9 @@ class GpuRealtimePreview:
         self.glBindVertexArray(self.vao.value)
         self.glBindBuffer(GL_ARRAY_BUFFER, self.vbo.value)
         self.glEnableVertexAttribArray(0)
-        self.glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, 16, None)
+        self.glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, 32, None)
+        self.glEnableVertexAttribArray(1)
+        self.glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, 32, ctypes.c_void_p(16))
         forward, right, up = self._basis(camera, target, float(settings["roll"]))
         self.glUniform3f(self._uniform("uCamera"), *map(float, camera))
         self.glUniform3f(self._uniform("uForward"), *map(float, forward))
@@ -480,15 +544,18 @@ class GpuRealtimePreview:
             "uBloomStrength": "bloom_strength", "uBloomRadius": "bloom_radius",
             "uBloomThreshold": "bloom_threshold", "uCompression": "compression",
             "uSharpen": "sharpen", "uSharpenRadius": "sharpen_radius",
+            "uGalaxyTime": "galaxy_time", "uPatternSpeed": "galaxy_pattern_speed",
         }
         for uniform, key in scalar_names.items():
-            self.glUniform1f(self._uniform(uniform), float(settings[key]))
+            self.glUniform1f(self._uniform(uniform), float(settings.get(key, 0.0)))
         # As in the settled CPU high-detail path, the full resident
         # representative set remains visible. The display sample controls the
         # formal renderer; realtime geometry never becomes sparse while moving.
         self.glUniform1f(self._uniform("uSample"), 1.0)
         self.glUniform1f(self._uniform("uWebParity"),
                          1.0 if bool(settings.get("web_parity", False)) else 0.0)
+        self.glUniform1f(self._uniform("uGalaxy"),
+                         1.0 if bool(settings.get("galaxy_mode", False)) else 0.0)
         effective_source = (max(1.0, float(settings.get("source_particle_count", self.count))) *
                             max(.05, min(1.0, float(settings.get("sample", 1.0)))))
         representation_ratio = effective_source / max(1, self.count)
