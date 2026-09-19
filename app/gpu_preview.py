@@ -98,8 +98,8 @@ uniform float uContinuous;
 uniform float uPass;
 uniform float uBloomRadius;
 uniform float uGalaxy;
-uniform float uGalaxyTime;
-uniform float uPatternSpeed;
+uniform float uGalaxyPatternPhase;
+uniform float uGalaxyFlowPhase;
 uniform int uFocusCount;
 uniform vec3 uFocus[16];
 varying float vDensityT;
@@ -107,6 +107,7 @@ varying float vDistance;
 varying float vValid;
 varying float vComponent;
 varying float vTemperature;
+varying float vGalacticRadius;
 
 uint hash32(uint x) {
     x ^= x >> 16u; x *= 0x7feb352du; x ^= x >> 15u;
@@ -116,11 +117,17 @@ uint hash32(uint x) {
 void main() {
     vec3 worldPosition = particle.xyz;
     if (uGalaxy > 0.5) {
-        // Differential motion follows the reference dark-matter/disc curve.
-        // Pattern speed is a rotating-frame offset, not a replacement for
-        // individual orbital motion.
-        float angularSpeed = galactic.z - uPatternSpeed;
-        float angle = uGalaxyTime * angularSpeed;
+        // Keep the density-wave skeleton coherent indefinitely.  The old
+        // unbounded per-particle differential angle wound the arms tighter
+        // every minute.  A rigid pattern phase plus bounded epicyclic
+        // streaming retains believable local motion without secular shear.
+        float seedPhase = dot(particle.xz,vec2(.7548777,.5698403))*2.3 + galactic.x*1.91;
+        float flowAmplitude = galactic.x < .5 ? .026 :
+                              (galactic.x < 1.5 ? .018 :
+                              (galactic.x < 2.5 ? .014 : .022));
+        float orbitResponse = mix(.72,1.18,clamp(galactic.z/3.3,0.0,1.0));
+        float streaming = flowAmplitude * orbitResponse * sin(uGalaxyFlowPhase + seedPhase);
+        float angle = uGalaxyPatternPhase + streaming;
         float cosine = cos(angle), sine = sin(angle);
         worldPosition.xz = mat2(cosine, -sine, sine, cosine) * worldPosition.xz;
     }
@@ -144,6 +151,7 @@ void main() {
         gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
         gl_PointSize = 1.0;
         vValid = 0.0;
+        vGalacticRadius = 0.0;
         return;
     }
     float aspect = uViewport.x / max(1.0, uViewport.y);
@@ -163,7 +171,7 @@ void main() {
         corePixels = clamp(base * (.55 + 12.0/max(z,1.0)), .65, 8.0);
     float bloomPixels = 2.0 * (1.0 + 7.0*uBloomRadius);
     if (uGalaxy > 0.5 && uPass > 2.5)
-        gl_PointSize = min(46.0, corePixels + bloomPixels * 1.25);
+        gl_PointSize = min(32.0, corePixels + bloomPixels * .68);
     else if (uGalaxy > 0.5 && uPass > 1.5)
         gl_PointSize = min(32.0, max(corePixels * 1.8, galactic.w * 2.2));
     else
@@ -174,6 +182,7 @@ void main() {
     vValid = 1.0;
     vComponent = galactic.x;
     vTemperature = galactic.y;
+    vGalacticRadius = length(worldPosition.xz);
 }
 """
 
@@ -206,6 +215,7 @@ varying float vDistance;
 varying float vValid;
 varying float vComponent;
 varying float vTemperature;
+varying float vGalacticRadius;
 
 float smooth01(float x) { x=clamp(x,0.0,1.0); return x*x*(3.0-2.0*x); }
 
@@ -282,11 +292,11 @@ void main() {
         if (vComponent < .5) {
             color = blackbodyColor(vTemperature);
         } else if (vComponent < 1.5) {
-            color = mix(vec3(.16,.24,.38), nebularEmission(vTemperature,.18), .32);
+            color = mix(vec3(.08,.16,.28), nebularEmission(vTemperature,.18), .24);
         } else if (vComponent < 2.5) {
             color = vec3(0.0);
         } else {
-            color = mix(nebularEmission(vTemperature,1.0), vec3(1.0,.12,.28), .55);
+            color = mix(nebularEmission(vTemperature,1.0), vec3(1.0,.42,.48), .45);
         }
         color *= attenuation * max(.04, uIso/100.0) * mix(.55, 1.45, vDensityT);
     } else {
@@ -298,9 +308,10 @@ void main() {
         // Hundreds of thousands of overlapping stars must not saturate the
         // whole disc.  Gas/dust stay faint and volumetric; compact HII knots
         // retain enough energy to read through the stellar background.
-        float componentAlpha = vComponent < .5 ? .10 :
-                               (vComponent < 1.5 ? .065 :
-                               (vComponent < 2.5 ? .060 : .16));
+        float coreRelief = mix(.38,1.0,smooth01((vGalacticRadius-1.0)/4.5));
+        float componentAlpha = vComponent < .5 ? .11*coreRelief :
+                               (vComponent < 1.5 ? .045 :
+                               (vComponent < 2.5 ? .060 : .10));
         alpha = componentAlpha * uOpacity * mix(.18, 1.0, vDensityT);
     }
     alpha = mix(alpha, max(alpha, (.04 + vDensityT*(.90-.04))*uOpacity), uWebParity);
@@ -323,6 +334,8 @@ void main() {
         float luminance = dot(color, vec3(0.2126,0.7152,0.0722));
         float brightSignal = uGalaxy > 0.5 ? vDensityT : max(luminance, vDensityT);
         float bright = smooth01((brightSignal-uBloomThreshold)/max(1.0-uBloomThreshold,0.05));
+        if (uGalaxy > 0.5 && vComponent < .5) bright = max(bright,.075);
+        if (uGalaxy > 0.5 && vComponent > .5 && vComponent < 1.5) bright = max(bright,.040);
         float farBoost = 1.0 + uFarGlow * smooth01(vDistance/500.0);
         if (uGalaxy > 0.5)
             farBoost *= vComponent > 2.5 ? 2.2 : (vComponent < .5 ? 1.55 : 1.15);
@@ -683,7 +696,6 @@ class GpuRealtimePreview:
             "uBloomStrength": "bloom_strength", "uBloomRadius": "bloom_radius",
             "uBloomThreshold": "bloom_threshold", "uCompression": "compression",
             "uSharpen": "sharpen", "uSharpenRadius": "sharpen_radius",
-            "uGalaxyTime": "galaxy_time", "uPatternSpeed": "galaxy_pattern_speed",
         }
         for uniform, key in scalar_names.items():
             self._uniform1f(uniform, float(settings.get(key, 0.0)))
@@ -693,6 +705,12 @@ class GpuRealtimePreview:
         self._uniform1f("uSample", 1.0)
         self._uniform1f("uWebParity", 1.0 if bool(settings.get("web_parity", False)) else 0.0)
         self._uniform1f("uGalaxy", 1.0 if bool(settings.get("galaxy_mode", False)) else 0.0)
+        galaxy_time = max(0.0, float(settings.get("galaxy_time", 0.0)))
+        pattern_speed = float(settings.get("galaxy_pattern_speed", 0.0))
+        self._uniform1f("uGalaxyPatternPhase",
+                        math.remainder(galaxy_time * pattern_speed, 2.0 * math.pi), cache=False)
+        self._uniform1f("uGalaxyFlowPhase",
+                        math.remainder(galaxy_time * (2.0 * math.pi / 48.0), 2.0 * math.pi), cache=False)
         effective_source = (max(1.0, float(settings.get("source_particle_count", self.count))) *
                             max(.05, min(1.0, float(settings.get("sample", 1.0)))))
         representation_ratio = effective_source / max(1, self.count)

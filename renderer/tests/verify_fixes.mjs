@@ -10,6 +10,7 @@ const kernelSource = fs.readFileSync(new URL("src/cuda_splat_kernel.cu", root), 
 const optixSource = fs.readFileSync(new URL("src/optix_renderer.cpp", root), "utf8");
 const optixKernelSource = fs.readFileSync(new URL("src/optix_splat.cu", root), "utf8");
 const guiSource = fs.readFileSync(new URL("../../app/render_gui.py", import.meta.url), "utf8");
+const gpuPreviewSource = fs.readFileSync(new URL("../../app/gpu_preview.py", import.meta.url), "utf8");
 const particleCacheSource = fs.readFileSync(new URL("../../app/particle_cache.py", import.meta.url), "utf8");
 const particleImportSource = fs.readFileSync(new URL("../../app/particle_import.py", import.meta.url), "utf8");
 const cmakeSource = fs.readFileSync(new URL("CMakeLists.txt", root), "utf8");
@@ -50,6 +51,8 @@ assert(guiSource.includes("render_color_anchors") && guiSource.includes("add_col
 assert(guiSource.includes("generate_mode_csv") && guiSource.includes('"预设路径"') && guiSource.includes('"自由操作"'), "desktop path modes are missing");
 assert(guiSource.includes("capture_camera_keyframe"), "interactive camera keyframe capture is missing");
 assert(guiSource.includes("_render_realtime_frame") && guiSource.includes("request_realtime_preview"), "lightweight realtime preview is missing");
+assert(gpuPreviewSource.includes("uGalaxyPatternPhase") && gpuPreviewSource.includes("uGalaxyFlowPhase"), "bounded galaxy animation phases are missing");
+assert(!gpuPreviewSource.includes("galactic.z - uPatternSpeed"), "galaxy preview still accumulates destructive differential shear");
 assert(guiSource.includes("adaptive_preview_profile") && guiSource.includes("del quality, interactive"), "motion/refined preview parity is missing");
 assert(guiSource.includes('"high_detail"') && guiSource.includes("point_budget = 750_000 if high_detail") && guiSource.includes("Image.Resampling.LANCZOS"), "high-detail free-camera refinement is missing");
 assert(guiSource.includes('"fast_upscale": False') && guiSource.includes('"motion_mode": False'), "motion preview still changes render quality");

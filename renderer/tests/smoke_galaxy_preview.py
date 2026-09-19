@@ -63,7 +63,30 @@ def main() -> int:
         raise RuntimeError("WGL capture returned no image")
     if first is None or ImageChops.difference(first, image).getbbox() is None:
         raise RuntimeError("galaxy time uniform did not animate the scene")
+    # A very long session must not wind the density wave into a different
+    # radial structure. Rigid pattern rotation is allowed; secular shear is
+    # not, so integrated energy and the radial light moment stay bounded.
+    settings["galaxy_pattern_speed"] = scene.parameters.pattern_speed
+    settings["galaxy_time"] = 0.0
+    preview.render(1280, 720, (0.0, 16.6, 18.5), (0.0, 0.0, 0.0), settings)
+    stable_start = np.asarray(preview.capture(), dtype=np.float32).mean(axis=2)
+    settings["galaxy_time"] = 10_000_000.0
+    preview.render(1280, 720, (0.0, 16.6, 18.5), (0.0, 0.0, 0.0), settings)
+    stable_long_image = preview.capture()
+    if stable_long_image is None:
+        raise RuntimeError("long-running galaxy capture returned no image")
+    stable_long = np.asarray(stable_long_image, dtype=np.float32).mean(axis=2)
+    yy, xx = np.indices(stable_start.shape)
+    radius = np.hypot(xx - stable_start.shape[1] * .5, yy - stable_start.shape[0] * .5)
+    moment_start = float(np.sum(radius * stable_start) / max(np.sum(stable_start), 1.0))
+    moment_long = float(np.sum(radius * stable_long) / max(np.sum(stable_long), 1.0))
+    energy_ratio = float(np.sum(stable_long) / max(np.sum(stable_start), 1.0))
+    if not .96 <= moment_long / max(moment_start, 1e-6) <= 1.04:
+        raise RuntimeError("long-running galaxy changed radial structure")
+    if not .88 <= energy_ratio <= 1.12:
+        raise RuntimeError("long-running galaxy changed integrated brightness")
     image.save(output)
+    stable_long_image.save(output.with_name(f"{output.stem}_long{output.suffix}"))
     preview.close(); root.destroy()
     print(f"galaxy WGL smoke OK: {scene.particle_count:,} particles, {elapsed:.2f} ms, {output}")
     return 0

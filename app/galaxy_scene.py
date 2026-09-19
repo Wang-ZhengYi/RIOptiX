@@ -81,7 +81,7 @@ class GalaxyParameters:
     sample_multiplier: float = 1.0
     gas: int = 80000
     dust: int = 60000
-    hii_regions: int = 1200
+    hii_regions: int = 360
     hii_particles: int = 4
     show_stars: bool = True
     show_gas: bool = True
@@ -89,7 +89,7 @@ class GalaxyParameters:
     show_filaments: bool = True
     show_hii: bool = True
     seed: int = 731_947
-    pattern_speed: float = 0.0
+    pattern_speed: float = .002
 
     @classmethod
     def from_preset(cls, preset: int | str = 0, **extensions) -> "GalaxyParameters":
@@ -241,8 +241,16 @@ def _spiral_theta(rng: np.random.Generator, radius: np.ndarray, p: GalaxyParamet
     radius_kpc = np.maximum(radius / 1000.0, .12)
     center = np.log(radius_kpc) / np.tan(np.radians(p.pitch_angle_deg))
     center += arm * (2 * np.pi / p.arms) + offset
+    # Low-frequency corrugation and sparse feathers prevent mathematically
+    # perfect logarithmic rings while remaining deterministic and coherent.
+    center += .055 * np.sin(radius / 920.0 + arm * 1.73)
+    center += .025 * np.sin(radius / 370.0 + arm * 2.61)
     sigma = np.clip(width_kpc / radius_kpc, .025, .40)
     arm_theta = center + rng.normal(0, sigma, count)
+    feather = rng.random(count) < (.08 + .14 * p.arm_strength)
+    feather_side = np.where(rng.random(count) < .5, -1.0, 1.0)
+    feather_offset = feather_side * (.035 + .11 * np.clip(radius / p.radius, 0, 1.5))
+    arm_theta += np.where(feather, feather_offset, 0.0)
     # Arm strength is a membership fraction, not a brightness multiplier.
     # Keeping a substantial inter-arm population avoids two rigid luminous
     # tubes and produces the ragged, feathered arms seen in nearby discs.
@@ -326,7 +334,7 @@ def _bar(rng: np.random.Generator, count: int, p: GalaxyParameters
 def _gas(rng: np.random.Generator, count: int, p: GalaxyParameters
          ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     radius = _sample_exponential(rng, count, p, 1.3)
-    theta = _spiral_theta(rng, radius, p, .88, .48)
+    theta = _spiral_theta(rng, radius, p, .48, 1.00)
     x, z = _orbit(radius, theta, p)
     y = rng.normal(0, 40.0 * p.disk_sigma / 300.0, count)
     positions = (np.column_stack((x, y, z)) / 1000.0).astype(np.float32)
@@ -362,14 +370,14 @@ def _hii(rng: np.random.Generator, regions: int, particles: int, p: GalaxyParame
     # every region independently along the spiral equation creates a dotted
     # neon tube; clustered parents instead produce the patchy HII knots seen
     # in PHANGS/JWST discs.
-    regions_per_complex = 8
+    regions_per_complex = 12
     complex_count = max(1, int(np.ceil(regions / regions_per_complex)))
     parent_radius = _sample_exponential(rng, complex_count, p, 1.0, minimum=p.radius * .14)
     parent_theta = _spiral_theta(rng, parent_radius, p, 1.0, .18, offset=.035)
     parent_x, parent_z = _orbit(parent_radius, parent_theta, p)
     parent = np.column_stack((parent_x, rng.normal(0, 12.0, complex_count), parent_z)) / 1000.0
     centers = np.repeat(parent, regions_per_complex, axis=0)[:regions]
-    complex_scatter = rng.lognormal(np.log(.16), .36, regions)
+    complex_scatter = rng.lognormal(np.log(.18), .34, regions)
     centers += rng.normal(0, 1, (regions, 3)) * complex_scatter[:, None]
     centers[:, 1] *= .32 * p.disk_sigma / 300.0
     radius = np.hypot(centers[:, 0], centers[:, 2]) * 1000.0
@@ -380,11 +388,11 @@ def _hii(rng: np.random.Generator, regions: int, particles: int, p: GalaxyParame
     offsets[:, 1] *= .45
     positions = (repeated + offsets).astype(np.float32)
     local = np.linalg.norm(offsets, axis=1) / np.maximum(scatter, 1e-6)
-    brightness = (2.2 + np.repeat(np.clip(physical_size * 140, 1, 10), particles))
+    brightness = (1.2 + np.repeat(np.clip(physical_size * 65, .7, 5.0), particles))
     brightness *= np.exp(-.25 * local * local)
     ionization = np.clip(rng.normal(.52, .16, len(repeated)), 0, 1)
     speed = np.repeat(_angular_velocity(radius, p), particles)
-    size = np.clip(3.2 + np.repeat(physical_size * 28, particles) - .30 * local, 1.4, 7.5)
+    size = np.clip(1.5 + np.repeat(physical_size * 16, particles) - .15 * local, 1.0, 3.2)
     metadata = np.column_stack((np.full(len(repeated), HII), ionization, speed, size)).astype(np.float32)
     return positions, np.maximum(brightness, .08).astype(np.float32), metadata
 
