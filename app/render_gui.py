@@ -20,7 +20,7 @@ from tkinter import colorchooser, filedialog, messagebox, ttk
 import numpy as np
 from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageTk
 
-from galaxy_scene import GalaxyParameters, generate_galaxy
+from galaxy_scene import BELTOFORION_PRESETS, GalaxyParameters, generate_galaxy
 from gpu_preview import GpuPreviewError, GpuRealtimePreview
 from particle_cache import cache_matches_lod, prepare_particle_cache
 from particle_import import (ParticleImportError, inspect_particle_source,
@@ -151,10 +151,15 @@ ZH_EN = {
     "连续结构": "Continuous structure", "离散粒子": "Discrete particles", "Windows 兼容 · H.264": "Windows compatible · H.264",
     "场景  /  SCENE": "SCENE", "暗物质宇宙网": "Dark-matter cosmic web",
     "程序化星系": "Procedural galaxy", "星系参数  /  GALAXY": "GALAXY PARAMETERS",
-    "星系半径": "Galaxy radius", "核球半径": "Bulge radius", "旋臂数量": "Spiral arms",
-    "缠绕系数": "Winding", "盘面厚度": "Disc thickness", "恒星数量": "Stars",
+    "星系半径": "Galaxy radius", "核球半径": "Bulge radius", "角偏移": "Angular offset",
+    "内偏心率": "Inner eccentricity", "外偏心率": "Outer eccentricity",
+    "椭圆扰动数": "Ellipse disturbances", "扰动衰减": "Disturbance damping",
+    "基础温度": "Base temperature", "时间步长": "Time step", "尘埃尺寸": "Dust size",
+    "采样倍率": "Sample multiplier", "暗物质": "Dark matter", "恒星": "Stars",
+    "气体": "Gas", "尘埃": "Dust", "尘埃纤维": "Dust filaments",
+    "盘面厚度": "Disc thickness", "恒星数量": "Stars",
     "气体数量": "Gas", "尘埃数量": "Dust", "HII 区数量": "HII regions",
-    "轨道速度": "Orbital speed", "密度波速度": "Pattern speed", "动态旋转": "Animate",
+    "密度波速度": "Pattern speed", "动态旋转": "Animate", "网站预设": "Website preset",
     "重新生成": "Regenerate", "程序化生成 · 不需要数据文件": "Procedural · no data file required",
     "场景": "Scene",
 }
@@ -367,17 +372,30 @@ class RenderWindow:
         self.output_path: Path | None = None
         self.startup_cancelled = False
         self.scene_mode_var = tk.StringVar(value="暗物质宇宙网")
-        self.galaxy_radius_var = tk.DoubleVar(value=120.0)
-        self.galaxy_core_var = tk.DoubleVar(value=30.0)
-        self.galaxy_arms_var = tk.IntVar(value=4)
-        self.galaxy_winding_var = tk.DoubleVar(value=5.4)
-        self.galaxy_thickness_var = tk.DoubleVar(value=.028)
-        self.galaxy_stars_var = tk.IntVar(value=170_000)
-        self.galaxy_gas_var = tk.IntVar(value=62_000)
-        self.galaxy_dust_var = tk.IntVar(value=72_000)
-        self.galaxy_hii_var = tk.IntVar(value=520)
-        self.galaxy_rotation_var = tk.DoubleVar(value=.035)
-        self.galaxy_pattern_var = tk.DoubleVar(value=.012)
+        self.galaxy_preset_var = tk.StringVar(value=BELTOFORION_PRESETS[0].name)
+        self.galaxy_radius_var = tk.DoubleVar(value=13000.0)
+        self.galaxy_core_var = tk.DoubleVar(value=4000.0)
+        self.galaxy_angular_offset_var = tk.DoubleVar(value=.0004)
+        self.galaxy_inner_ecc_var = tk.DoubleVar(value=.85)
+        self.galaxy_outer_ecc_var = tk.DoubleVar(value=.95)
+        self.galaxy_disturbances_var = tk.IntVar(value=2)
+        self.galaxy_damping_var = tk.DoubleVar(value=40.0)
+        self.galaxy_dark_matter_var = tk.BooleanVar(value=True)
+        self.galaxy_temperature_var = tk.DoubleVar(value=4000.0)
+        self.galaxy_timestep_var = tk.DoubleVar(value=100000.0)
+        self.galaxy_dust_size_var = tk.DoubleVar(value=70.0)
+        self.galaxy_thickness_var = tk.DoubleVar(value=300.0)
+        self.galaxy_sample_multiplier_var = tk.DoubleVar(value=4.0)
+        self.galaxy_stars_var = tk.IntVar(value=40_000)
+        self.galaxy_gas_var = tk.IntVar(value=12_000)
+        self.galaxy_dust_var = tk.IntVar(value=40_000)
+        self.galaxy_hii_var = tk.IntVar(value=400)
+        self.galaxy_show_stars_var = tk.BooleanVar(value=True)
+        self.galaxy_show_gas_var = tk.BooleanVar(value=True)
+        self.galaxy_show_dust_var = tk.BooleanVar(value=True)
+        self.galaxy_show_filaments_var = tk.BooleanVar(value=True)
+        self.galaxy_show_hii_var = tk.BooleanVar(value=True)
+        self.galaxy_pattern_var = tk.DoubleVar(value=0.0)
         self.galaxy_animate_var = tk.BooleanVar(value=True)
         self.galaxy_seed_var = tk.IntVar(value=731947)
         self.galaxy_metadata: np.ndarray | None = None
@@ -890,7 +908,11 @@ class RenderWindow:
             value = tk.Label(row, width=7, anchor="e", fg="#91a9d4", bg=card, font=("Consolas", 9))
             value.pack(side="right")
             def refresh(*_args, widget=value, var=variable, step=resolution) -> None:
-                number = float(var.get()); widget.configure(text=f"{number:.2f}".rstrip("0").rstrip(".") if step < 1 else f"{number:g}")
+                number = float(var.get())
+                step_text = f"{step:.8f}".rstrip("0")
+                precision = min(6, len(step_text.partition(".")[2])) if "." in step_text else 0
+                widget.configure(text=(f"{number:.{precision}f}".rstrip("0").rstrip(".")
+                                       if precision else f"{number:g}"))
             variable.trace_add("write", refresh); refresh()
 
         brand = tk.Frame(side, bg=panel_bg); brand.pack(fill="x", padx=13, pady=(13, 2))
@@ -911,42 +933,65 @@ class RenderWindow:
         self.scene_mode_box.bind("<<ComboboxSelected>>", self.on_scene_mode_changed)
 
         galaxy_panel = section("星系参数  /  GALAXY", False)
-        tk.Label(galaxy_panel, text="密度波椭圆轨道 · 高斯盘 · 恒星 / 气体 / 尘埃 / HII",
+        tk.Label(galaxy_panel, text="Beltoforion 密度波 · 真实尺度(pc) · RIOptiX 3D 辉光",
                  fg="#58718e", bg=card, anchor="w", font=("Microsoft YaHei UI", 8)).pack(
                      fill="x", pady=(0, 4))
-        slider(galaxy_panel, "星系半径", self.galaxy_radius_var, 40, 300, 5,
+        preset_row = tk.Frame(galaxy_panel, bg=card); preset_row.pack(fill="x", pady=2)
+        tk.Label(preset_row, text="网站预设", width=11, anchor="w", fg="#8192b0", bg=card).pack(side="left")
+        preset_box = ttk.Combobox(preset_row, textvariable=self.galaxy_preset_var,
+                                  values=tuple(item.name for item in BELTOFORION_PRESETS),
+                                  state="readonly", width=18)
+        preset_box.pack(side="left", fill="x", expand=True)
+        preset_box.bind("<<ComboboxSelected>>", self.apply_galaxy_preset)
+        slider(galaxy_panel, "星系半径", self.galaxy_radius_var, 5000, 30000, 100,
                self.regenerate_galaxy)
-        slider(galaxy_panel, "核球半径", self.galaxy_core_var, 5, 100, 1,
+        slider(galaxy_panel, "核球半径", self.galaxy_core_var, 500, 15000, 100,
                self.regenerate_galaxy)
-        arms_row = tk.Frame(galaxy_panel, bg=card); arms_row.pack(fill="x", pady=2)
-        tk.Label(arms_row, text="旋臂数量", width=11, anchor="w", fg="#8192b0", bg=card).pack(side="left")
-        arms_box = ttk.Combobox(arms_row, textvariable=self.galaxy_arms_var,
-                                values=(1, 2, 3, 4, 5, 6, 7, 8), state="readonly", width=7)
-        arms_box.pack(side="left")
-        arms_box.bind("<<ComboboxSelected>>", lambda _event: self.regenerate_galaxy())
-        slider(galaxy_panel, "缠绕系数", self.galaxy_winding_var, .5, 10, .1,
+        slider(galaxy_panel, "角偏移", self.galaxy_angular_offset_var, .0001, .0012, .00002,
                self.regenerate_galaxy)
-        slider(galaxy_panel, "盘面厚度", self.galaxy_thickness_var, .005, .12, .001,
+        slider(galaxy_panel, "内偏心率", self.galaxy_inner_ecc_var, .4, 1.5, .01,
                self.regenerate_galaxy)
-        slider(galaxy_panel, "恒星数量", self.galaxy_stars_var, 30_000, 500_000, 10_000,
+        slider(galaxy_panel, "外偏心率", self.galaxy_outer_ecc_var, .4, 1.5, .01,
                self.regenerate_galaxy)
-        slider(galaxy_panel, "气体数量", self.galaxy_gas_var, 0, 200_000, 5_000,
+        slider(galaxy_panel, "椭圆扰动数", self.galaxy_disturbances_var, 0, 6, 1,
                self.regenerate_galaxy)
-        slider(galaxy_panel, "尘埃数量", self.galaxy_dust_var, 0, 240_000, 5_000,
+        slider(galaxy_panel, "扰动衰减", self.galaxy_damping_var, 0, 120, 1,
                self.regenerate_galaxy)
-        slider(galaxy_panel, "HII 区数量", self.galaxy_hii_var, 0, 2_000, 20,
+        slider(galaxy_panel, "基础温度", self.galaxy_temperature_var, 1000, 10000, 100,
                self.regenerate_galaxy)
-        slider(galaxy_panel, "轨道速度", self.galaxy_rotation_var, 0, .20, .005,
+        slider(galaxy_panel, "时间步长", self.galaxy_timestep_var, 1000, 500000, 1000,
+               self.regenerate_galaxy)
+        slider(galaxy_panel, "尘埃尺寸", self.galaxy_dust_size_var, 20, 140, 1,
+               self.regenerate_galaxy)
+        slider(galaxy_panel, "盘面厚度", self.galaxy_thickness_var, 20, 1200, 10,
+               self.regenerate_galaxy)
+        slider(galaxy_panel, "恒星数量", self.galaxy_stars_var, 10_000, 120_000, 1000,
+               self.regenerate_galaxy)
+        slider(galaxy_panel, "采样倍率", self.galaxy_sample_multiplier_var, .5, 8, .25,
+               self.regenerate_galaxy)
+        slider(galaxy_panel, "气体数量", self.galaxy_gas_var, 0, 100_000, 1000,
+               self.regenerate_galaxy)
+        slider(galaxy_panel, "尘埃数量", self.galaxy_dust_var, 0, 120_000, 1000,
+               self.regenerate_galaxy)
+        slider(galaxy_panel, "HII 区数量", self.galaxy_hii_var, 0, 2_000, 10,
                self.regenerate_galaxy)
         slider(galaxy_panel, "密度波速度", self.galaxy_pattern_var, -.10, .10, .002,
                self.schedule_preview)
         galaxy_flags = tk.Frame(galaxy_panel, bg=card); galaxy_flags.pack(fill="x", pady=(5, 0))
+        ttk.Checkbutton(galaxy_flags, text="暗物质", variable=self.galaxy_dark_matter_var,
+                        command=self.regenerate_galaxy).pack(side="left")
         ttk.Checkbutton(galaxy_flags, text="动态旋转", variable=self.galaxy_animate_var,
-                        command=self.toggle_galaxy_animation).pack(side="left")
+                        command=self.toggle_galaxy_animation).pack(side="left", padx=(8, 0))
         ttk.Button(galaxy_flags, text="重新生成", command=self.regenerate_galaxy).pack(side="left", padx=8)
         self.galaxy_count_label = tk.Label(galaxy_flags, text="", fg="#55d7ff", bg=card,
                                            font=("Consolas", 8))
         self.galaxy_count_label.pack(side="right")
+        material_flags = tk.Frame(galaxy_panel, bg=card); material_flags.pack(fill="x", pady=(5, 0))
+        for label, variable in (("恒星", self.galaxy_show_stars_var), ("气体", self.galaxy_show_gas_var),
+                                ("尘埃", self.galaxy_show_dust_var), ("尘埃纤维", self.galaxy_show_filaments_var),
+                                ("HII", self.galaxy_show_hii_var)):
+            ttk.Checkbutton(material_flags, text=label, variable=variable,
+                            command=self.regenerate_galaxy).pack(side="left", padx=(0, 5))
 
         camera_panel = section("摄像机  /  CAMERA", True)
         def vector_row(parent: tk.Frame, label: str, variables: tuple[tk.Variable, ...], command) -> None:
@@ -1450,19 +1495,47 @@ class RenderWindow:
     def galaxy_parameters(self) -> GalaxyParameters:
         return GalaxyParameters(
             radius=self.galaxy_radius_var.get(), core_radius=self.galaxy_core_var.get(),
-            arms=self.galaxy_arms_var.get(), winding=self.galaxy_winding_var.get(),
+            angular_offset=self.galaxy_angular_offset_var.get(),
+            core_eccentricity=self.galaxy_inner_ecc_var.get(),
+            edge_eccentricity=self.galaxy_outer_ecc_var.get(),
+            ellipse_disturbances=self.galaxy_disturbances_var.get(),
+            disturbance_damping=self.galaxy_damping_var.get(),
+            dark_matter=self.galaxy_dark_matter_var.get(),
+            base_temperature=self.galaxy_temperature_var.get(),
+            time_step_years=self.galaxy_timestep_var.get(),
+            dust_render_size=self.galaxy_dust_size_var.get(),
             disk_sigma=self.galaxy_thickness_var.get(), stars=self.galaxy_stars_var.get(),
+            sample_multiplier=self.galaxy_sample_multiplier_var.get(),
             gas=self.galaxy_gas_var.get(), dust=self.galaxy_dust_var.get(),
             hii_regions=self.galaxy_hii_var.get(), seed=self.galaxy_seed_var.get(),
-            rotation_speed=self.galaxy_rotation_var.get(),
+            show_stars=self.galaxy_show_stars_var.get(), show_gas=self.galaxy_show_gas_var.get(),
+            show_dust=self.galaxy_show_dust_var.get(),
+            show_filaments=self.galaxy_show_filaments_var.get(), show_hii=self.galaxy_show_hii_var.get(),
             pattern_speed=self.galaxy_pattern_var.get(),
         ).normalized()
 
     def galaxy_parameters_key(self) -> tuple[object, ...]:
         p = self.galaxy_parameters()
-        return (p.radius, p.core_radius, p.arms, p.winding, p.disk_sigma,
-                p.stars, p.gas, p.dust, p.hii_regions, p.hii_particles,
-                p.seed, p.rotation_speed)
+        return (p.radius, p.core_radius, p.angular_offset, p.core_eccentricity,
+                p.edge_eccentricity, p.ellipse_disturbances, p.disturbance_damping,
+                p.dark_matter, p.base_temperature, p.time_step_years,
+                p.dust_render_size, p.disk_sigma, p.stars, p.sample_multiplier,
+                p.gas, p.dust, p.hii_regions, p.hii_particles, p.show_stars, p.show_gas,
+                p.show_dust, p.show_filaments, p.show_hii, p.seed)
+
+    def apply_galaxy_preset(self, _event=None) -> None:
+        p = GalaxyParameters.from_preset(self.galaxy_preset_var.get())
+        self.galaxy_radius_var.set(p.radius); self.galaxy_core_var.set(p.core_radius)
+        self.galaxy_angular_offset_var.set(p.angular_offset)
+        self.galaxy_inner_ecc_var.set(p.core_eccentricity)
+        self.galaxy_outer_ecc_var.set(p.edge_eccentricity)
+        self.galaxy_disturbances_var.set(p.ellipse_disturbances)
+        self.galaxy_damping_var.set(p.disturbance_damping)
+        self.galaxy_dark_matter_var.set(p.dark_matter)
+        self.galaxy_temperature_var.set(p.base_temperature)
+        self.galaxy_dust_size_var.set(p.dust_render_size)
+        self.galaxy_stars_var.set(p.stars); self.galaxy_dust_var.set(p.dust)
+        self.regenerate_galaxy()
 
     def regenerate_galaxy(self) -> None:
         self.galaxy_data_key = None
@@ -1513,9 +1586,10 @@ class RenderWindow:
         if saved:
             self.restore_scene_visual_state(saved)
         elif galaxy:
-            radius = self.galaxy_radius_var.get()
-            self.set_camera_values((0.0, radius * 1.28, radius * 1.42), (0.0, 0.0, 0.0), False)
-            self.view_var.set(max(500.0, radius * 4.0))
+            radius_kpc = self.galaxy_radius_var.get() / 1000.0
+            self.set_camera_values((0.0, radius_kpc * 1.28, radius_kpc * 1.42),
+                                   (0.0, 0.0, 0.0), False)
+            self.view_var.set(max(100.0, radius_kpc * 4.5))
             self.point_var.set(.85)
             self.opacity_var.set(.64)
             self.iso_var.set(108.0)
@@ -2603,16 +2677,17 @@ class RenderWindow:
         ]
         if self.is_galaxy_mode():
             galaxy_items: list[tuple[str, tk.Variable, object]] = [
-                ("星系半径", self.galaxy_radius_var, (40.0, 300.0, 5.0)),
-                ("核球半径", self.galaxy_core_var, (5.0, 100.0, 1.0)),
-                ("旋臂数量", self.galaxy_arms_var, (1.0, 8.0, 1.0)),
-                ("缠绕系数", self.galaxy_winding_var, (.5, 10.0, .1)),
-                ("盘面厚度", self.galaxy_thickness_var, (.005, .12, .001)),
-                ("恒星数量", self.galaxy_stars_var, (30_000.0, 500_000.0, 10_000.0)),
-                ("气体数量", self.galaxy_gas_var, (0.0, 200_000.0, 5_000.0)),
-                ("尘埃数量", self.galaxy_dust_var, (0.0, 240_000.0, 5_000.0)),
-                ("HII 区数量", self.galaxy_hii_var, (0.0, 2_000.0, 20.0)),
-                ("轨道速度", self.galaxy_rotation_var, (0.0, .20, .005)),
+                ("星系半径", self.galaxy_radius_var, (5000.0, 30000.0, 100.0)),
+                ("核球半径", self.galaxy_core_var, (500.0, 15000.0, 100.0)),
+                ("角偏移", self.galaxy_angular_offset_var, (.0001, .0012, .00002)),
+                ("内偏心率", self.galaxy_inner_ecc_var, (.4, 1.5, .01)),
+                ("外偏心率", self.galaxy_outer_ecc_var, (.4, 1.5, .01)),
+                ("椭圆扰动数", self.galaxy_disturbances_var, (0.0, 6.0, 1.0)),
+                ("扰动衰减", self.galaxy_damping_var, (0.0, 120.0, 1.0)),
+                ("盘面厚度", self.galaxy_thickness_var, (20.0, 1200.0, 10.0)),
+                ("采样倍率", self.galaxy_sample_multiplier_var, (.5, 8.0, .25)),
+                ("基础温度", self.galaxy_temperature_var, (1000.0, 10000.0, 100.0)),
+                ("暗物质", self.galaxy_dark_matter_var, (False, True)),
                 ("密度波速度", self.galaxy_pattern_var, (-.10, .10, .002)),
                 ("动态旋转", self.galaxy_animate_var, (False, True)),
             ]
@@ -2666,10 +2741,14 @@ class RenderWindow:
             self.gamepad_hud_editing = False
             self.on_scene_mode_changed()
         elif value_changed and variable in (
-                self.galaxy_radius_var, self.galaxy_core_var, self.galaxy_arms_var,
-                self.galaxy_winding_var, self.galaxy_thickness_var,
+                self.galaxy_radius_var, self.galaxy_core_var, self.galaxy_angular_offset_var,
+                self.galaxy_inner_ecc_var, self.galaxy_outer_ecc_var,
+                self.galaxy_disturbances_var, self.galaxy_damping_var,
+                self.galaxy_dark_matter_var, self.galaxy_temperature_var,
+                self.galaxy_timestep_var, self.galaxy_dust_size_var,
+                self.galaxy_thickness_var, self.galaxy_sample_multiplier_var,
                 self.galaxy_stars_var, self.galaxy_gas_var, self.galaxy_dust_var,
-                self.galaxy_hii_var, self.galaxy_rotation_var):
+                self.galaxy_hii_var):
             self.regenerate_galaxy()
         elif value_changed and variable is self.galaxy_animate_var:
             self.toggle_galaxy_animation()

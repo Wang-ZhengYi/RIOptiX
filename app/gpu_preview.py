@@ -115,10 +115,10 @@ uint hash32(uint x) {
 void main() {
     vec3 worldPosition = particle.xyz;
     if (uGalaxy > 0.5) {
-        // Differential motion is evaluated entirely on the GPU, so a dynamic
-        // galaxy needs no per-frame particle upload.  A shared pattern term
-        // keeps the density-wave arms coherent while individual orbits move.
-        float angularSpeed = mix(galactic.z, uPatternSpeed, 0.72);
+        // Differential motion follows the reference dark-matter/disc curve.
+        // Pattern speed is a rotating-frame offset, not a replacement for
+        // individual orbital motion.
+        float angularSpeed = galactic.z - uPatternSpeed;
         float angle = uGalaxyTime * angularSpeed;
         float cosine = cos(angle), sine = sin(angle);
         worldPosition.xz = mat2(cosine, -sine, sine, cosine) * worldPosition.xz;
@@ -158,6 +158,8 @@ void main() {
     // discrete particles; using them for the web turns haloes into soft blobs.
     float continuousPixels = clamp(0.70 + 0.28*uStructSize, 0.70, 2.40);
     float corePixels = mix(clamp(projected, 0.65, 14.0), continuousPixels, uContinuous);
+    if (uGalaxy > 0.5)
+        corePixels = clamp(base * (.55 + 12.0/max(z,1.0)), .65, 8.0);
     float bloomPixels = 2.0 * (1.0 + 7.0*uBloomRadius);
     gl_PointSize = uPass > 0.5 ? min(40.0, corePixels + bloomPixels) : corePixels;
     vDensityT = clamp((log(max(particle.w, 1e-12)) - uLogMin) /
@@ -222,6 +224,38 @@ vec3 colorMap(float t) {
     return result;
 }
 
+// Fast RGB approximation of a 1,000-10,000 K Planckian radiator.  Galaxy
+// stars use their generated physical temperature rather than the editable
+// cosmic-web colour ramp.
+vec3 blackbodyColor(float normalizedTemperature) {
+    float temperature = mix(1000.0, 10000.0, clamp(normalizedTemperature,0.0,1.0)) / 100.0;
+    float red, green, blue;
+    if (temperature <= 66.0) {
+        red = 1.0;
+        green = clamp(.39008158*log(max(temperature,1.0))-.63184144,0.0,1.0);
+        blue = temperature <= 19.0 ? 0.0 :
+               clamp(.54320679*log(max(temperature-10.0,1.0))-1.19625409,0.0,1.0);
+    } else {
+        red = clamp(1.29293619*pow(max(temperature-60.0,1.0),-.13320476),0.0,1.0);
+        green = clamp(1.12989086*pow(max(temperature-60.0,1.0),-.07551485),0.0,1.0);
+        blue = 1.0;
+    }
+    return vec3(red,green,blue);
+}
+
+vec3 nebularEmission(float ionization, float hiiWeight) {
+    // Visible recombination/forbidden lines: H-alpha 656.3 nm, H-beta
+    // 486.1 nm and [O III] 500.7 nm.  The generated gas temperature controls
+    // their relative strength; bloom only spreads the resulting spectrum.
+    vec3 hAlpha = vec3(1.00,.025,.008);
+    vec3 hBeta = vec3(.12,.34,1.00);
+    vec3 oxygenIII = vec3(.02,1.00,.46);
+    float ion = smooth01(ionization);
+    vec3 spectrum = hAlpha*mix(.62,.28,ion) + hBeta*(.12+.16*ion) +
+                    oxygenIII*mix(.08,.52,ion);
+    return mix(spectrum*.62,spectrum,hiiWeight);
+}
+
 void main() {
     if (vValid < 0.5) discard;
     vec2 q = gl_PointCoord * 2.0 - 1.0;
@@ -233,17 +267,17 @@ void main() {
     vec3 color = colorMap(colorT) * attenuation * max(0.01,uIso/100.0);
     if (uGalaxy > 0.5) {
         if (vComponent < .5) {
-            vec3 warm = vec3(1.00, .62, .30);
-            vec3 solar = vec3(1.00, .93, .76);
-            vec3 hot = vec3(.68, .82, 1.00);
-            color = mix(mix(warm, solar, smooth01(vTemperature*1.7)), hot,
-                        smooth01((vTemperature-.52)/.48));
+            color = blackbodyColor(vTemperature);
         } else if (vComponent < 1.5) {
-            color = mix(vec3(.08, .25, .55), vec3(.20, .78, 1.00), vTemperature);
+            color = nebularEmission(vTemperature,.18);
         } else if (vComponent < 2.5) {
-            color = mix(vec3(.12, .045, .025), vec3(.48, .18, .07), vTemperature);
+            // Visible dust is mostly reflected/extinguished starlight; its
+            // thermal peak is infrared.  Keep the additive proxy subdued and
+            // derive its hue from the local illuminant instead of a palette.
+            vec3 illuminant = blackbodyColor(clamp(.18+.62*vTemperature,0.0,1.0));
+            color = illuminant * mix(vec3(.30,.20,.12),vec3(.48,.38,.28),vTemperature);
         } else {
-            color = mix(vec3(1.00, .10, .22), vec3(1.00, .42, .72), vTemperature);
+            color = nebularEmission(vTemperature,1.0);
         }
         color *= attenuation * max(.04, uIso/100.0) * mix(.55, 1.45, vDensityT);
     } else {
@@ -255,9 +289,9 @@ void main() {
         // Hundreds of thousands of overlapping stars must not saturate the
         // whole disc.  Gas/dust stay faint and volumetric; compact HII knots
         // retain enough energy to read through the stellar background.
-        float componentAlpha = vComponent < .5 ? .12 :
-                               (vComponent < 1.5 ? .10 :
-                               (vComponent < 2.5 ? .045 : .16));
+        float componentAlpha = vComponent < .5 ? .17 :
+                               (vComponent < 1.5 ? .09 :
+                               (vComponent < 2.5 ? .060 : .22));
         alpha = componentAlpha * uOpacity * mix(.18, 1.0, vDensityT);
     }
     alpha = mix(alpha, max(alpha, (.04 + vDensityT*(.90-.04))*uOpacity), uWebParity);
@@ -267,7 +301,7 @@ void main() {
         float bright = smooth01((brightSignal-uBloomThreshold)/max(1.0-uBloomThreshold,0.05));
         float farBoost = 1.0 + uFarGlow * smooth01(vDistance/500.0);
         if (uGalaxy > 0.5)
-            farBoost *= vComponent > 2.5 ? 1.8 : (vComponent < .5 ? 1.25 : 1.0);
+            farBoost *= vComponent > 2.5 ? 2.2 : (vComponent < .5 ? 1.55 : 1.15);
         alpha *= exp(-mix(3.0,7.0,clamp(uGlowSharpness/10.0,0.0,1.0))*d2) *
                  uBloomStrength * farBoost * bright;
         gl_FragColor = vec4(color * alpha, alpha);

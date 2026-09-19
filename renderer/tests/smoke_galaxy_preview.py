@@ -28,15 +28,16 @@ def main() -> int:
     surface.pack(fill="both", expand=True)
     root.update_idletasks(); root.update()
     preview = GpuRealtimePreview(surface)
-    scene = generate_galaxy(GalaxyParameters(stars=110_000, gas=40_000, dust=44_000,
-                                              hii_regions=300, seed=20260919))
+    scene = generate_galaxy(GalaxyParameters.from_preset(
+        0, stars=40_000, gas=12_000, dust=40_000, sample_multiplier=3,
+        hii_regions=300, seed=20260919))
     preview.upload(scene.positions, scene.brightness, (scene.particle_count,), scene.metadata)
     expected_stream_bytes = scene.particle_count * 4 * np.dtype(np.float32).itemsize
     if preview.position_buffer_bytes != expected_stream_bytes or preview.metadata_buffer_bytes != expected_stream_bytes:
         raise RuntimeError("galaxy GPU streams are not compact float4 buffers")
     logs = np.sort(np.log(np.maximum(scene.brightness, 1e-12)))
     settings = {
-        "roll": 0.0, "fov": 58.0, "viewrange": 600.0,
+        "roll": 0.0, "fov": 58.0, "viewrange": 100.0,
         "density_mean": float(np.mean(scene.brightness)),
         "density_lmin": float(np.percentile(logs, 2)),
         "density_lmax": float(np.percentile(logs, 98)),
@@ -54,10 +55,10 @@ def main() -> int:
     }
     root.update_idletasks(); root.update()
     settings["galaxy_time"] = 0.0
-    preview.render(1280, 720, (0.0, 154.0, 170.0), (0.0, 0.0, 0.0), settings)
+    preview.render(1280, 720, (0.0, 16.6, 18.5), (0.0, 0.0, 0.0), settings)
     first = preview.capture()
     settings["galaxy_time"] = 8.0
-    elapsed = preview.render(1280, 720, (0.0, 154.0, 170.0), (0.0, 0.0, 0.0), settings)
+    elapsed = preview.render(1280, 720, (0.0, 16.6, 18.5), (0.0, 0.0, 0.0), settings)
     root.update_idletasks(); root.update()
     image = preview.capture()
     if image is None:

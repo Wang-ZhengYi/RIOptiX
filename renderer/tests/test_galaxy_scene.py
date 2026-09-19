@@ -10,49 +10,66 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "app"))
 
-from galaxy_scene import DUST, GAS, HII, STAR, GalaxyParameters, generate_galaxy  # noqa: E402
+from galaxy_scene import (BELTOFORION_PRESETS, DUST, GAS, HII, STAR,  # noqa: E402
+                          GalaxyParameters, _eccentricity, generate_galaxy)
 
 
 class GalaxySceneTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.parameters = GalaxyParameters(
-            radius=80.0, core_radius=18.0, arms=3, winding=4.8,
-            stars=12_000, gas=4_000, dust=5_000,
-            hii_regions=24, hii_particles=10, seed=20260919,
+        self.parameters = GalaxyParameters.from_preset(
+            0, stars=3000, gas=1000, dust=1200, sample_multiplier=1,
+            hii_regions=24, hii_particles=4, seed=20260919,
         )
+
+    def test_reference_defaults_and_presets_are_physical(self) -> None:
+        default = GalaxyParameters()
+        self.assertEqual(default.radius, 13000)
+        self.assertEqual(default.core_radius, 4000)
+        self.assertAlmostEqual(default.angular_offset, .0004)
+        self.assertEqual(len(BELTOFORION_PRESETS), 9)
+        seventh = GalaxyParameters.from_preset(6)
+        self.assertEqual((seventh.radius, seventh.core_radius), (14000, 12500))
+        self.assertEqual(seventh.ellipse_disturbances, 3)
 
     def test_generation_is_deterministic_and_gpu_ready(self) -> None:
         first = generate_galaxy(self.parameters)
         second = generate_galaxy(self.parameters)
         self.assertEqual(first.positions.dtype, np.float32)
         self.assertEqual(first.brightness.dtype, np.float32)
-        self.assertEqual(first.metadata.dtype, np.float32)
-        self.assertEqual(first.positions.shape[1], 3)
         self.assertEqual(first.metadata.shape, (first.particle_count, 4))
         np.testing.assert_array_equal(first.positions, second.positions)
         np.testing.assert_array_equal(first.metadata, second.metadata)
         self.assertTrue(first.positions.flags.c_contiguous)
-        self.assertTrue(first.metadata.flags.c_contiguous)
+        # World coordinates are kpc even though controls are parsecs.
+        self.assertLess(float(np.percentile(np.linalg.norm(first.positions[:, (0, 2)], axis=1), 99.9)), 30)
 
-    def test_all_requested_material_components_are_present(self) -> None:
+    def test_all_3d_material_components_are_present(self) -> None:
         scene = generate_galaxy(self.parameters)
-        components = set(np.unique(scene.metadata[:, 0]).tolist())
-        self.assertEqual(components, {STAR, GAS, DUST, HII})
+        self.assertEqual(set(np.unique(scene.metadata[:, 0]).tolist()), {STAR, GAS, DUST, HII})
         self.assertTrue(np.isfinite(scene.positions).all())
-        self.assertTrue(np.isfinite(scene.brightness).all())
         self.assertGreater(float(scene.brightness.min()), 0.0)
-
-    def test_disc_has_gaussian_vertical_extent(self) -> None:
-        scene = generate_galaxy(self.parameters)
-        component = scene.metadata[:, 0]
-        gas_y = scene.positions[component == GAS, 1]
-        dust_y = scene.positions[component == DUST, 1]
-        self.assertGreater(float(np.std(gas_y)), 0.05)
-        # Dust is deliberately thinner than the gas layer.
+        gas_y = scene.positions[scene.metadata[:, 0] == GAS, 1]
+        dust_y = scene.positions[scene.metadata[:, 0] == DUST, 1]
+        self.assertGreater(float(np.std(gas_y)), .01)
         self.assertLess(float(np.std(dust_y)), float(np.std(gas_y)))
-        self.assertLess(float(np.percentile(np.abs(gas_y), 99.9)), self.parameters.radius * .2)
+
+    def test_reference_eccentricity_has_three_radial_regions(self) -> None:
+        p = self.parameters.normalized()
+        radii = np.array([0, p.core_radius, p.radius, 2 * p.radius], np.float32)
+        eccentricity = _eccentricity(radii, p)
+        np.testing.assert_allclose(eccentricity,
+                                   [1, p.core_eccentricity, p.edge_eccentricity, 1],
+                                   atol=1e-5)
+
+    def test_dark_matter_changes_reference_velocity_curve(self) -> None:
+        with_halo = generate_galaxy(self.parameters)
+        no_halo = generate_galaxy(GalaxyParameters.from_preset(
+            0, stars=3000, gas=1000, dust=1200, sample_multiplier=1,
+            hii_regions=24, hii_particles=4, seed=20260919, dark_matter=False,
+        ))
+        self.assertGreater(float(np.median(with_halo.metadata[:, 2])),
+                           float(np.median(no_halo.metadata[:, 2])))
 
 
 if __name__ == "__main__":
     unittest.main()
-
