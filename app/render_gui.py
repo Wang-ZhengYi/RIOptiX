@@ -155,7 +155,9 @@ ZH_EN = {
     "内偏心率": "Inner eccentricity", "外偏心率": "Outer eccentricity",
     "椭圆扰动数": "Ellipse disturbances", "扰动衰减": "Disturbance damping",
     "基础温度": "Base temperature", "时间步长": "Time step", "尘埃尺寸": "Dust size",
-    "采样倍率": "Sample multiplier", "暗物质": "Dark matter", "恒星": "Stars",
+    "采样倍率": "Sample multiplier", "介质细节倍率": "ISM detail multiplier",
+    "旋臂数量": "Spiral arms", "旋臂倾角": "Arm pitch", "旋臂强度": "Arm strength",
+    "暗物质": "Dark matter", "恒星": "Stars",
     "气体": "Gas", "尘埃": "Dust", "尘埃纤维": "Dust filaments",
     "盘面厚度": "Disc thickness", "恒星数量": "Stars",
     "气体数量": "Gas", "尘埃数量": "Dust", "HII 区数量": "HII regions",
@@ -385,11 +387,14 @@ class RenderWindow:
         self.galaxy_timestep_var = tk.DoubleVar(value=100000.0)
         self.galaxy_dust_size_var = tk.DoubleVar(value=70.0)
         self.galaxy_thickness_var = tk.DoubleVar(value=300.0)
-        self.galaxy_sample_multiplier_var = tk.DoubleVar(value=4.0)
-        self.galaxy_stars_var = tk.IntVar(value=40_000)
-        self.galaxy_gas_var = tk.IntVar(value=12_000)
-        self.galaxy_dust_var = tk.IntVar(value=40_000)
-        self.galaxy_hii_var = tk.IntVar(value=400)
+        self.galaxy_arms_var = tk.IntVar(value=2)
+        self.galaxy_pitch_var = tk.DoubleVar(value=14.0)
+        self.galaxy_arm_strength_var = tk.DoubleVar(value=.55)
+        self.galaxy_sample_multiplier_var = tk.DoubleVar(value=1.0)
+        self.galaxy_stars_var = tk.IntVar(value=400_000)
+        self.galaxy_gas_var = tk.IntVar(value=80_000)
+        self.galaxy_dust_var = tk.IntVar(value=60_000)
+        self.galaxy_hii_var = tk.IntVar(value=1_200)
         self.galaxy_show_stars_var = tk.BooleanVar(value=True)
         self.galaxy_show_gas_var = tk.BooleanVar(value=True)
         self.galaxy_show_dust_var = tk.BooleanVar(value=True)
@@ -965,15 +970,21 @@ class RenderWindow:
                self.regenerate_galaxy)
         slider(galaxy_panel, "盘面厚度", self.galaxy_thickness_var, 20, 1200, 10,
                self.regenerate_galaxy)
-        slider(galaxy_panel, "恒星数量", self.galaxy_stars_var, 10_000, 120_000, 1000,
+        slider(galaxy_panel, "旋臂数量", self.galaxy_arms_var, 1, 6, 1,
                self.regenerate_galaxy)
-        slider(galaxy_panel, "采样倍率", self.galaxy_sample_multiplier_var, .5, 8, .25,
+        slider(galaxy_panel, "旋臂倾角", self.galaxy_pitch_var, 5, 35, .5,
                self.regenerate_galaxy)
-        slider(galaxy_panel, "气体数量", self.galaxy_gas_var, 0, 100_000, 1000,
+        slider(galaxy_panel, "旋臂强度", self.galaxy_arm_strength_var, 0, 1, .01,
                self.regenerate_galaxy)
-        slider(galaxy_panel, "尘埃数量", self.galaxy_dust_var, 0, 120_000, 1000,
+        slider(galaxy_panel, "恒星数量", self.galaxy_stars_var, 10_000, 1_500_000, 10_000,
                self.regenerate_galaxy)
-        slider(galaxy_panel, "HII 区数量", self.galaxy_hii_var, 0, 2_000, 10,
+        slider(galaxy_panel, "介质细节倍率", self.galaxy_sample_multiplier_var, .25, 4, .25,
+               self.regenerate_galaxy)
+        slider(galaxy_panel, "气体数量", self.galaxy_gas_var, 0, 300_000, 5000,
+               self.regenerate_galaxy)
+        slider(galaxy_panel, "尘埃数量", self.galaxy_dust_var, 0, 300_000, 5000,
+               self.regenerate_galaxy)
+        slider(galaxy_panel, "HII 区数量", self.galaxy_hii_var, 0, 10_000, 100,
                self.regenerate_galaxy)
         slider(galaxy_panel, "密度波速度", self.galaxy_pattern_var, -.10, .10, .002,
                self.schedule_preview)
@@ -1504,7 +1515,10 @@ class RenderWindow:
             base_temperature=self.galaxy_temperature_var.get(),
             time_step_years=self.galaxy_timestep_var.get(),
             dust_render_size=self.galaxy_dust_size_var.get(),
-            disk_sigma=self.galaxy_thickness_var.get(), stars=self.galaxy_stars_var.get(),
+            disk_sigma=self.galaxy_thickness_var.get(), arms=self.galaxy_arms_var.get(),
+            pitch_angle_deg=self.galaxy_pitch_var.get(),
+            arm_strength=self.galaxy_arm_strength_var.get(),
+            stars=self.galaxy_stars_var.get(),
             sample_multiplier=self.galaxy_sample_multiplier_var.get(),
             gas=self.galaxy_gas_var.get(), dust=self.galaxy_dust_var.get(),
             hii_regions=self.galaxy_hii_var.get(), seed=self.galaxy_seed_var.get(),
@@ -1519,7 +1533,8 @@ class RenderWindow:
         return (p.radius, p.core_radius, p.angular_offset, p.core_eccentricity,
                 p.edge_eccentricity, p.ellipse_disturbances, p.disturbance_damping,
                 p.dark_matter, p.base_temperature, p.time_step_years,
-                p.dust_render_size, p.disk_sigma, p.stars, p.sample_multiplier,
+                p.dust_render_size, p.disk_sigma, p.arms, p.pitch_angle_deg,
+                p.arm_strength, p.stars, p.sample_multiplier,
                 p.gas, p.dust, p.hii_regions, p.hii_particles, p.show_stars, p.show_gas,
                 p.show_dust, p.show_filaments, p.show_hii, p.seed)
 
@@ -1534,7 +1549,8 @@ class RenderWindow:
         self.galaxy_dark_matter_var.set(p.dark_matter)
         self.galaxy_temperature_var.set(p.base_temperature)
         self.galaxy_dust_size_var.set(p.dust_render_size)
-        self.galaxy_stars_var.set(p.stars); self.galaxy_dust_var.set(p.dust)
+        self.galaxy_arms_var.set(p.arms); self.galaxy_pitch_var.set(p.pitch_angle_deg)
+        self.galaxy_arm_strength_var.set(p.arm_strength)
         self.regenerate_galaxy()
 
     def regenerate_galaxy(self) -> None:
@@ -2685,7 +2701,10 @@ class RenderWindow:
                 ("椭圆扰动数", self.galaxy_disturbances_var, (0.0, 6.0, 1.0)),
                 ("扰动衰减", self.galaxy_damping_var, (0.0, 120.0, 1.0)),
                 ("盘面厚度", self.galaxy_thickness_var, (20.0, 1200.0, 10.0)),
-                ("采样倍率", self.galaxy_sample_multiplier_var, (.5, 8.0, .25)),
+                ("旋臂数量", self.galaxy_arms_var, (1.0, 6.0, 1.0)),
+                ("旋臂倾角", self.galaxy_pitch_var, (5.0, 35.0, .5)),
+                ("旋臂强度", self.galaxy_arm_strength_var, (0.0, 1.0, .01)),
+                ("介质细节倍率", self.galaxy_sample_multiplier_var, (.25, 4.0, .25)),
                 ("基础温度", self.galaxy_temperature_var, (1000.0, 10000.0, 100.0)),
                 ("暗物质", self.galaxy_dark_matter_var, (False, True)),
                 ("密度波速度", self.galaxy_pattern_var, (-.10, .10, .002)),
@@ -2746,7 +2765,9 @@ class RenderWindow:
                 self.galaxy_disturbances_var, self.galaxy_damping_var,
                 self.galaxy_dark_matter_var, self.galaxy_temperature_var,
                 self.galaxy_timestep_var, self.galaxy_dust_size_var,
-                self.galaxy_thickness_var, self.galaxy_sample_multiplier_var,
+                self.galaxy_thickness_var, self.galaxy_arms_var,
+                self.galaxy_pitch_var, self.galaxy_arm_strength_var,
+                self.galaxy_sample_multiplier_var,
                 self.galaxy_stars_var, self.galaxy_gas_var, self.galaxy_dust_var,
                 self.galaxy_hii_var):
             self.regenerate_galaxy()
@@ -3307,7 +3328,7 @@ class RenderWindow:
         """Startup asks only for particle data; CSV/output remain optional later."""
         dialog = tk.Toplevel(self.root)
         dialog.title("RIOptiX · 选择粒子数据")
-        dialog.geometry("760x385")
+        dialog.geometry("760x430")
         dialog.resizable(False, False)
         dialog.configure(bg="#07101a")
         dialog.transient(self.root)
@@ -3323,6 +3344,7 @@ class RenderWindow:
         recent_var = tk.StringVar(value="")
         data_var = tk.StringVar(value="")
         scene_var = tk.StringVar(value="dark_matter")
+        star_count_var = tk.StringVar(value=f"{self.galaxy_stars_var.get():,}")
 
         card = tk.Frame(dialog, bg="#0d1622", highlightbackground="#263951", highlightthickness=1)
         card.pack(fill="both", expand=True, padx=22, pady=22)
@@ -3342,6 +3364,18 @@ class RenderWindow:
                         value="galaxy").pack(side="left", padx=(12, 0))
         tk.Label(scene_row, text="密度波 · 高斯盘 · GPU 动态",
                  bg="#0d1622", fg="#55d7ff", font=("Consolas", 8)).pack(side="right")
+
+        star_row = tk.Frame(form, bg="#0d1622"); star_row.pack(fill="x", pady=4)
+        tk.Label(star_row, text="恒星数量", width=11, anchor="w", bg="#0d1622",
+                 fg="#8192b0").pack(side="left")
+        star_box = ttk.Combobox(
+            star_row, textvariable=star_count_var,
+            values=("100,000", "250,000", "400,000", "800,000", "1,200,000", "1,500,000"),
+            state="disabled", width=20)
+        star_box.pack(side="left")
+        tk.Label(star_row, text="可输入 1,000–2,000,000 · 这是恒星总数",
+                 bg="#0d1622", fg="#58718e", font=("Microsoft YaHei UI", 8)).pack(
+                     side="left", padx=(10, 0))
         recent_box = None
         if recent_labels:
             recent_row = tk.Frame(form, bg="#0d1622"); recent_row.pack(fill="x", pady=4)
@@ -3381,6 +3415,13 @@ class RenderWindow:
                 output_text = self.output_var.get().strip() or str(DEFAULT_OUTPUT)
                 Path(output_text).parent.mkdir(parents=True, exist_ok=True)
                 if scene_var.get() == "galaxy":
+                    try:
+                        star_count = int(star_count_var.get().replace(",", "").strip())
+                    except ValueError as exc:
+                        raise ValueError("恒星数量必须是整数。") from exc
+                    if not 1_000 <= star_count <= 2_000_000:
+                        raise ValueError("恒星数量必须在 1,000 到 2,000,000 之间。")
+                    self.galaxy_stars_var.set(star_count)
                     self.scene_mode_var.set(self.localized_option("程序化星系"))
                     self.record_mode_var.set(self.localized_option("自由操作"))
                     self.csv_var.set(""); self.data_var.set(""); self.output_var.set(output_text)
@@ -3403,6 +3444,7 @@ class RenderWindow:
             enabled = scene_var.get() == "dark_matter"
             data_entry.configure(state="normal" if enabled else "disabled")
             data_button.configure(state="normal" if enabled else "disabled")
+            star_box.configure(state="disabled" if enabled else "normal")
             if recent_box is not None:
                 recent_box.configure(state="readonly" if enabled else "disabled")
             status.configure(text="" if enabled else "程序化生成 · 不需要数据文件", fg="#55d7ff")

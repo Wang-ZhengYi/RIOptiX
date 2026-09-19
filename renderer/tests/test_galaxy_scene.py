@@ -46,6 +46,7 @@ class GalaxySceneTests(unittest.TestCase):
     def test_all_3d_material_components_are_present(self) -> None:
         scene = generate_galaxy(self.parameters)
         self.assertEqual(set(np.unique(scene.metadata[:, 0]).tolist()), {STAR, GAS, DUST, HII})
+        self.assertEqual(int(np.count_nonzero(scene.metadata[:, 0] == STAR)), self.parameters.stars)
         self.assertTrue(np.isfinite(scene.positions).all())
         self.assertGreater(float(scene.brightness.min()), 0.0)
         gas_y = scene.positions[scene.metadata[:, 0] == GAS, 1]

@@ -66,6 +66,7 @@ GL_FRAGMENT_SHADER = 0x8B30
 GL_COMPILE_STATUS = 0x8B81
 GL_LINK_STATUS = 0x8B82
 GL_SRC_ALPHA = 0x0302
+GL_ZERO = 0
 GL_ONE = 1
 GL_ONE_MINUS_SRC_ALPHA = 0x0303
 GL_RGB = 0x1907
@@ -161,7 +162,12 @@ void main() {
     if (uGalaxy > 0.5)
         corePixels = clamp(base * (.55 + 12.0/max(z,1.0)), .65, 8.0);
     float bloomPixels = 2.0 * (1.0 + 7.0*uBloomRadius);
-    gl_PointSize = uPass > 0.5 ? min(40.0, corePixels + bloomPixels) : corePixels;
+    if (uGalaxy > 0.5 && uPass > 2.5)
+        gl_PointSize = min(46.0, corePixels + bloomPixels * 1.25);
+    else if (uGalaxy > 0.5 && uPass > 1.5)
+        gl_PointSize = min(32.0, max(corePixels * 1.8, galactic.w * 2.2));
+    else
+        gl_PointSize = uPass > 0.5 ? min(40.0, corePixels + bloomPixels) : corePixels;
     vDensityT = clamp((log(max(particle.w, 1e-12)) - uLogMin) /
                       max(uLogMax - uLogMin, 1e-6), 0.0, 1.0);
     vDistance = distance;
@@ -224,11 +230,11 @@ vec3 colorMap(float t) {
     return result;
 }
 
-// Fast RGB approximation of a 1,000-10,000 K Planckian radiator.  Galaxy
-// stars use their generated physical temperature rather than the editable
-// cosmic-web colour ramp.
+// Fast RGB approximation of a Planckian radiator. The metadata stores a
+// logarithmic 2,400-52,000 K value so O/B stars do not collapse to one colour.
 vec3 blackbodyColor(float normalizedTemperature) {
-    float temperature = mix(1000.0, 10000.0, clamp(normalizedTemperature,0.0,1.0)) / 100.0;
+    float temperature = 2400.0 * pow(52000.0/2400.0,
+                                    clamp(normalizedTemperature,0.0,1.0)) / 100.0;
     float red, green, blue;
     if (temperature <= 66.0) {
         red = 1.0;
@@ -258,6 +264,13 @@ vec3 nebularEmission(float ionization, float hiiWeight) {
 
 void main() {
     if (vValid < 0.5) discard;
+    if (uGalaxy > 0.5) {
+        bool dustPass = uPass > 1.5 && uPass < 2.5;
+        bool hiiPass = uPass > 2.5;
+        if (dustPass && (vComponent < 1.5 || vComponent > 2.5)) discard;
+        if (hiiPass && vComponent < 2.5) discard;
+        if (!dustPass && !hiiPass && vComponent > 1.5) discard;
+    }
     vec2 q = gl_PointCoord * 2.0 - 1.0;
     float d2 = dot(q,q);
     if (d2 > 1.0) discard;
@@ -269,15 +282,11 @@ void main() {
         if (vComponent < .5) {
             color = blackbodyColor(vTemperature);
         } else if (vComponent < 1.5) {
-            color = nebularEmission(vTemperature,.18);
+            color = mix(vec3(.16,.24,.38), nebularEmission(vTemperature,.18), .32);
         } else if (vComponent < 2.5) {
-            // Visible dust is mostly reflected/extinguished starlight; its
-            // thermal peak is infrared.  Keep the additive proxy subdued and
-            // derive its hue from the local illuminant instead of a palette.
-            vec3 illuminant = blackbodyColor(clamp(.18+.62*vTemperature,0.0,1.0));
-            color = illuminant * mix(vec3(.30,.20,.12),vec3(.48,.38,.28),vTemperature);
+            color = vec3(0.0);
         } else {
-            color = nebularEmission(vTemperature,1.0);
+            color = mix(nebularEmission(vTemperature,1.0), vec3(1.0,.12,.28), .55);
         }
         color *= attenuation * max(.04, uIso/100.0) * mix(.55, 1.45, vDensityT);
     } else {
@@ -289,15 +298,30 @@ void main() {
         // Hundreds of thousands of overlapping stars must not saturate the
         // whole disc.  Gas/dust stay faint and volumetric; compact HII knots
         // retain enough energy to read through the stellar background.
-        float componentAlpha = vComponent < .5 ? .17 :
-                               (vComponent < 1.5 ? .09 :
-                               (vComponent < 2.5 ? .060 : .22));
+        float componentAlpha = vComponent < .5 ? .10 :
+                               (vComponent < 1.5 ? .065 :
+                               (vComponent < 2.5 ? .060 : .16));
         alpha = componentAlpha * uOpacity * mix(.18, 1.0, vDensityT);
     }
     alpha = mix(alpha, max(alpha, (.04 + vDensityT*(.90-.04))*uOpacity), uWebParity);
+    if (uGalaxy > 0.5 && uPass > 1.5 && uPass < 2.5) {
+        // A thin multiplicative absorption layer produces the filamentary
+        // lanes seen in optical/NIR images without painting additive brown
+        // blobs over the stellar disc.
+        float lane = exp(-mix(2.4,5.2,vTemperature)*d2);
+        alpha = clamp((.025 + .13*vDensityT) * uOpacity * lane, 0.0, .22);
+        gl_FragColor = vec4(0.0,0.0,0.0,alpha);
+        return;
+    }
+    if (uGalaxy > 0.5 && uPass > 2.5) {
+        float knot = exp(-mix(2.0,5.0,clamp(uGlowSharpness/10.0,0.0,1.0))*d2);
+        alpha = clamp(alpha * knot * (1.25 + 1.7*uBloomStrength), 0.0, .88);
+        gl_FragColor = vec4(color * alpha, alpha);
+        return;
+    }
     if (uPass > 0.5) {
         float luminance = dot(color, vec3(0.2126,0.7152,0.0722));
-        float brightSignal = max(luminance, vDensityT);
+        float brightSignal = uGalaxy > 0.5 ? vDensityT : max(luminance, vDensityT);
         float bright = smooth01((brightSignal-uBloomThreshold)/max(1.0-uBloomThreshold,0.05));
         float farBoost = 1.0 + uFarGlow * smooth01(vDistance/500.0);
         if (uGalaxy > 0.5)
@@ -696,14 +720,22 @@ class GpuRealtimePreview:
                 self.glUniform3fv(self._uniform("uFocus[0]"), len(focuses),
                                   focuses.ctypes.data_as(ctypes.POINTER(ctypes.c_float)))
             self.focus_data_key = focus_key
-        # Wide luminous volume first, sharp density structure second. Both are
-        # full-resolution GPU passes over the same resident particle buffer.
+        # Wide luminous volume first, sharp density structure second.  In
+        # galaxy mode a multiplicative dust lane is inserted before compact
+        # HII knots are composited on top, matching the layered source model.
         self.glBlendFunc(GL_ONE, GL_ONE)
         self._uniform1f("uPass", 1.0, cache=False)
         self.glDrawArrays(GL_POINTS, 0, self.count)
         self.glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA)
         self._uniform1f("uPass", 0.0, cache=False)
         self.glDrawArrays(GL_POINTS, 0, self.count)
+        if bool(settings.get("galaxy_mode", False)):
+            self.glBlendFunc(GL_ZERO, GL_ONE_MINUS_SRC_ALPHA)
+            self._uniform1f("uPass", 2.0, cache=False)
+            self.glDrawArrays(GL_POINTS, 0, self.count)
+            self.glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA)
+            self._uniform1f("uPass", 3.0, cache=False)
+            self.glDrawArrays(GL_POINTS, 0, self.count)
         self.gdi32.SwapBuffers(self.hdc)
         self.last_size = (width, height)
         return (time.perf_counter() - started) * 1000.0

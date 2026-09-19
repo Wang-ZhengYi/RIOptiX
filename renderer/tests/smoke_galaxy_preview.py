@@ -28,9 +28,7 @@ def main() -> int:
     surface.pack(fill="both", expand=True)
     root.update_idletasks(); root.update()
     preview = GpuRealtimePreview(surface)
-    scene = generate_galaxy(GalaxyParameters.from_preset(
-        0, stars=40_000, gas=12_000, dust=40_000, sample_multiplier=3,
-        hii_regions=300, seed=20260919))
+    scene = generate_galaxy(GalaxyParameters(seed=20260919))
     preview.upload(scene.positions, scene.brightness, (scene.particle_count,), scene.metadata)
     expected_stream_bytes = scene.particle_count * 4 * np.dtype(np.float32).itemsize
     if preview.position_buffer_bytes != expected_stream_bytes or preview.metadata_buffer_bytes != expected_stream_bytes:
