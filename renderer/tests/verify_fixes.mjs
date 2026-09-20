@@ -52,11 +52,13 @@ assert(guiSource.includes("render_color_anchors") && guiSource.includes("add_col
 assert(guiSource.includes("generate_mode_csv") && guiSource.includes('"预设路径"') && guiSource.includes('"自由操作"'), "desktop path modes are missing");
 assert(guiSource.includes("capture_camera_keyframe"), "interactive camera keyframe capture is missing");
 assert(guiSource.includes("_render_realtime_frame") && guiSource.includes("request_realtime_preview"), "lightweight realtime preview is missing");
-assert(gpuPreviewSource.includes("uGalaxyPatternPhase") && gpuPreviewSource.includes("uGalaxyFlowPhase"), "bounded galaxy animation phases are missing");
-assert(gpuPreviewSource.includes("uGalaxyOrbitPhase") && gpuPreviewSource.includes("orbitHarmonic"), "visible closed stellar orbits are missing");
+assert(gpuPreviewSource.includes("uGalaxyPatternPhase") && gpuPreviewSource.includes("uGalaxyOrbitClock"), "bounded galaxy animation phases are missing");
+assert(gpuPreviewSource.includes("ellipsePosition") && gpuPreviewSource.includes("currentOrbit - initialOrbit"), "Beltoforion ellipse motion is missing");
+assert(!gpuPreviewSource.includes("uPass < .5") && !gpuPreviewSource.includes("orbitHarmonic"), "visual passes still use mismatched galaxy geometry");
+assert(gpuPreviewSource.includes("gasHalo") && gpuPreviewSource.includes("excitationCore") && gpuPreviewSource.includes("float shell"), "transparent layered HII gas glow is missing");
 assert(!gpuPreviewSource.includes("galactic.z - uPatternSpeed"), "galaxy preview still accumulates destructive differential shear");
-assert(galaxySource.includes("inner_kpc") && galaxySource.includes("arm_member"), "galaxy arms do not fade naturally into the bulge");
-assert(!galaxySource.includes("beta = -a * p.angular_offset"), "galaxy geometry still double-winds logarithmic arms with rotating ellipses");
+assert(galaxySource.includes("beta = -a * np.float32(p.angular_offset)"), "Beltoforion radial orbit tilt is missing");
+assert(galaxySource.includes("rng.uniform(0.0, 2.0 * np.pi"), "galaxy particles are not uniformly phased around their ellipses");
 assert(guiSource.includes("adaptive_preview_profile") && guiSource.includes("del quality, interactive"), "motion/refined preview parity is missing");
 assert(guiSource.includes('"high_detail"') && guiSource.includes("point_budget = 750_000 if high_detail") && guiSource.includes("Image.Resampling.LANCZOS"), "high-detail free-camera refinement is missing");
 assert(guiSource.includes('"fast_upscale": False') && guiSource.includes('"motion_mode": False'), "motion preview still changes render quality");

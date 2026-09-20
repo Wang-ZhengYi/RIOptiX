@@ -409,6 +409,7 @@ class RenderWindow:
         self.galaxy_animate_var = tk.BooleanVar(value=True)
         self.galaxy_seed_var = tk.IntVar(value=731947)
         self.galaxy_metadata: np.ndarray | None = None
+        self.galaxy_orbits: np.ndarray | None = None
         self.galaxy_data_key: tuple[object, ...] | None = None
         self.galaxy_epoch = time.monotonic()
         self.active_scene_mode = "暗物质宇宙网"
@@ -1631,6 +1632,7 @@ class RenderWindow:
         self.galaxy_data_key = None
         if self.is_galaxy_mode():
             self.realtime_points = self.realtime_density = self.galaxy_metadata = None
+            self.galaxy_orbits = None
             self.gpu_preview_data_key = None
             self.request_realtime_preview(immediate=True)
 
@@ -1671,6 +1673,7 @@ class RenderWindow:
         self.apply_scene_ui_layout()
         self.invalidate_preview_cache(reload_particles=True)
         self.galaxy_metadata = None
+        self.galaxy_orbits = None
         self.galaxy_data_key = None
         self.galaxy_epoch = time.monotonic()
         saved = self.scene_visual_states.get(next_scene)
@@ -1778,6 +1781,7 @@ class RenderWindow:
         if self.is_galaxy_mode():
             key = self.galaxy_parameters_key()
             if (self.realtime_points is not None and self.galaxy_metadata is not None and
+                    self.galaxy_orbits is not None and
                     self.galaxy_data_key == key):
                 return
             if self.realtime_loading:
@@ -1791,6 +1795,7 @@ class RenderWindow:
                     self.realtime_points = scene.positions
                     self.realtime_density = scene.brightness
                     self.galaxy_metadata = scene.metadata
+                    self.galaxy_orbits = scene.orbits
                     self.realtime_density_mean = float(np.mean(scene.brightness))
                     self.realtime_log_reference = np.sort(np.log(np.maximum(
                         scene.brightness[::max(1, len(scene.brightness) // 200_000)], 1e-12)))
@@ -1827,6 +1832,7 @@ class RenderWindow:
                     source, focus_points if len(focus_points) else None)
                 self.realtime_source = source
                 self.galaxy_metadata = None
+                self.galaxy_orbits = None
             except (OSError, ValueError, MemoryError, ParticleImportError):
                 pass
             finally:
@@ -2171,6 +2177,8 @@ class RenderWindow:
             "galaxy_mode": galaxy_mode, "galaxy_time": galaxy_time,
             "galaxy_pattern_speed": self.galaxy_pattern_var.get(),
             "galaxy_orbit_speed": self.galaxy_orbit_speed_var.get(),
+            "galaxy_perturb_n": self.galaxy_disturbances_var.get(),
+            "galaxy_perturb_damping": self.galaxy_damping_var.get(),
         }
 
     @staticmethod
@@ -2317,9 +2325,10 @@ class RenderWindow:
         try:
             self._show_gpu_surface(True)
             metadata = self.galaxy_metadata if self.is_galaxy_mode() else None
-            key = (id(points), id(density), id(metadata), len(points))
+            orbits = self.galaxy_orbits if self.is_galaxy_mode() else None
+            key = (id(points), id(density), id(metadata), id(orbits), len(points))
             if key != self.gpu_preview_data_key:
-                self.gpu_preview.upload(points, density, key, metadata)
+                self.gpu_preview.upload(points, density, key, metadata, orbits)
                 self.gpu_preview_data_key = key
             width = max(2, self.gpu_surface.winfo_width())
             height = max(2, self.gpu_surface.winfo_height())

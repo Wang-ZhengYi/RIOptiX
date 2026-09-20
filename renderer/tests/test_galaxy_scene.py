@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "app"))
 
 from galaxy_scene import (BELTOFORION_PRESETS, DUST, GAS, HII, STAR,  # noqa: E402
-                          GalaxyParameters, _eccentricity, generate_galaxy)
+                          GalaxyParameters, _eccentricity, _orbit, generate_galaxy)
 
 
 class GalaxySceneTests(unittest.TestCase):
@@ -37,9 +37,12 @@ class GalaxySceneTests(unittest.TestCase):
         self.assertEqual(first.positions.dtype, np.float32)
         self.assertEqual(first.brightness.dtype, np.float32)
         self.assertEqual(first.metadata.shape, (first.particle_count, 4))
+        self.assertEqual(first.orbits.shape, (first.particle_count, 4))
         np.testing.assert_array_equal(first.positions, second.positions)
         np.testing.assert_array_equal(first.metadata, second.metadata)
+        np.testing.assert_array_equal(first.orbits, second.orbits)
         self.assertTrue(first.positions.flags.c_contiguous)
+        self.assertTrue(first.orbits.flags.c_contiguous)
         # World coordinates are kpc even though controls are parsecs.
         self.assertLess(float(np.percentile(np.linalg.norm(first.positions[:, (0, 2)], axis=1), 99.9)), 30)
         # The visible disc must taper near the configured optical radius.  A
@@ -67,6 +70,18 @@ class GalaxySceneTests(unittest.TestCase):
         np.testing.assert_allclose(eccentricity,
                                    [1, p.core_eccentricity, p.edge_eccentricity, 1],
                                    atol=1e-5)
+
+    def test_orbit_elements_follow_reference_ellipse_equation(self) -> None:
+        p = self.parameters.normalized()
+        radius = np.array([500.0, p.core_radius, p.radius], np.float32)
+        theta = np.array([.2, 1.1, 2.4], np.float32)
+        x, z, elements = _orbit(radius, theta, p)
+        np.testing.assert_allclose(elements[:, 0], radius / 1000.0, atol=1e-6)
+        np.testing.assert_allclose(elements[:, 1], radius * _eccentricity(radius, p) / 1000.0,
+                                   atol=1e-6)
+        np.testing.assert_allclose(elements[:, 2], theta, atol=1e-6)
+        np.testing.assert_allclose(elements[:, 3], -radius * p.angular_offset, atol=1e-6)
+        self.assertTrue(np.isfinite(x).all() and np.isfinite(z).all())
 
     def test_dark_matter_changes_reference_velocity_curve(self) -> None:
         with_halo = generate_galaxy(self.parameters)

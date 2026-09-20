@@ -32,6 +32,7 @@ def main() -> None:
     preview.upload(points, density, (count, 1, 1))
     assert preview.position_buffer_bytes == count * 4 * np.dtype(np.float32).itemsize
     assert preview.metadata_buffer_bytes == 0
+    assert preview.orbit_buffer_bytes == 0
     log_density = np.sort(np.log(density[::5]))
     settings = {
         "roll": 0.0, "fov": 60.0, "viewrange": 500.0,

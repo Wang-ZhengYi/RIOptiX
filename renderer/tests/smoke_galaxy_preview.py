@@ -29,9 +29,12 @@ def main() -> int:
     root.update_idletasks(); root.update()
     preview = GpuRealtimePreview(surface)
     scene = generate_galaxy(GalaxyParameters(seed=20260919))
-    preview.upload(scene.positions, scene.brightness, (scene.particle_count,), scene.metadata)
+    preview.upload(scene.positions, scene.brightness, (scene.particle_count,),
+                   scene.metadata, scene.orbits)
     expected_stream_bytes = scene.particle_count * 4 * np.dtype(np.float32).itemsize
-    if preview.position_buffer_bytes != expected_stream_bytes or preview.metadata_buffer_bytes != expected_stream_bytes:
+    if (preview.position_buffer_bytes != expected_stream_bytes or
+            preview.metadata_buffer_bytes != expected_stream_bytes or
+            preview.orbit_buffer_bytes != expected_stream_bytes):
         raise RuntimeError("galaxy GPU streams are not compact float4 buffers")
     logs = np.sort(np.log(np.maximum(scene.brightness, 1e-12)))
     settings = {
@@ -51,6 +54,8 @@ def main() -> int:
         "galaxy_mode": True, "galaxy_time": 8.0,
         "galaxy_pattern_speed": scene.parameters.pattern_speed,
         "galaxy_orbit_speed": 1.0,
+        "galaxy_perturb_n": scene.parameters.ellipse_disturbances,
+        "galaxy_perturb_damping": scene.parameters.disturbance_damping,
     }
     root.update_idletasks(); root.update()
     settings["galaxy_time"] = 0.0

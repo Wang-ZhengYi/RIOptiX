@@ -79,6 +79,7 @@ VERTEX_SHADER = r"""
 #version 330 compatibility
 layout(location=0) in vec4 particle;
 layout(location=1) in vec4 galactic;
+layout(location=2) in vec4 orbit;
 uniform vec3 uCamera;
 uniform vec3 uForward;
 uniform vec3 uRight;
@@ -99,8 +100,10 @@ uniform float uPass;
 uniform float uBloomRadius;
 uniform float uGalaxy;
 uniform float uGalaxyPatternPhase;
-uniform float uGalaxyFlowPhase;
-uniform float uGalaxyOrbitPhase;
+uniform vec3 uGalaxyOrbitClock;
+uniform float uGalaxyOrbitSpeed;
+uniform float uGalaxyPerturbN;
+uniform float uGalaxyPerturbDamping;
 uniform int uFocusCount;
 uniform vec3 uFocus[16];
 varying float vDensityT;
@@ -115,31 +118,44 @@ uint hash32(uint x) {
     x *= 0x846ca68bu; x ^= x >> 16u; return x;
 }
 
+vec2 ellipsePosition(vec4 elements, float phaseOffset) {
+    float theta = elements.z + phaseOffset;
+    float cosineTheta = cos(theta), sineTheta = sin(theta);
+    float cosineBeta = cos(elements.w), sineBeta = sin(elements.w);
+    vec2 position = vec2(elements.x*cosineTheta*cosineBeta - elements.y*sineTheta*sineBeta,
+                         elements.x*cosineTheta*sineBeta + elements.y*sineTheta*cosineBeta);
+    if (uGalaxyPerturbN > .5 && uGalaxyPerturbDamping > .001) {
+        float harmonic = theta*2.0*uGalaxyPerturbN;
+        position += (elements.x/uGalaxyPerturbDamping)*vec2(sin(harmonic), cos(harmonic));
+    }
+    return position;
+}
+
+float orbitalPhase(float sourceVelocity) {
+    // The physical rotation curve controls ordering (fast centre, slow edge),
+    // while the UI scale maps it to an observable 30--120 second revolution.
+    float response = clamp((sourceVelocity-.20)/3.25, 0.0, 1.0);
+    float rate = mix(6.28318530718/120.0, 6.28318530718/30.0, response);
+    rate *= uGalaxyOrbitSpeed;
+    // Split time into 1024-second chunks.  All terms stay small enough for
+    // stable float precision over long sessions without a visible wrap jump.
+    float phase = rate*uGalaxyOrbitClock.x;
+    phase += mod(rate*1024.0, 6.28318530718)*uGalaxyOrbitClock.y;
+    phase += mod(rate*4194304.0, 6.28318530718)*uGalaxyOrbitClock.z;
+    return mod(phase, 6.28318530718);
+}
+
 void main() {
     vec3 worldPosition = particle.xyz;
     if (uGalaxy > 0.5) {
-        // Keep the density-wave skeleton coherent indefinitely.  The old
-        // unbounded per-particle differential angle wound the arms tighter
-        // every minute.  A rigid pattern phase plus bounded epicyclic
-        // streaming retains believable local motion without secular shear.
-        float seedPhase = dot(particle.xz,vec2(.7548777,.5698403))*2.3 + galactic.x*1.91;
-        float flowAmplitude = galactic.x < .5 ? .026 :
-                              (galactic.x < 1.5 ? .018 :
-                              (galactic.x < 2.5 ? .014 : .022));
-        float orbitResponse = mix(.72,1.18,clamp(galactic.z/3.3,0.0,1.0));
-        float streaming = flowAmplitude * orbitResponse * sin(uGalaxyFlowPhase + seedPhase);
-        float angle = uGalaxyPatternPhase + streaming;
-        // The diffuse density-wave light stays coherent, while resolved star
-        // cores circulate through it.  Integer harmonics make every orbit
-        // close exactly when uGalaxyOrbitPhase wraps at 2*pi, so visible
-        // differential motion never accumulates long-session distortion.
-        if (galactic.x < .5 && uPass < .5) {
-            float orbitHarmonic = 1.0 + floor(clamp(galactic.z/3.3,0.0,.9999)*4.0);
-            float localOrbit = uGalaxyOrbitPhase * orbitHarmonic;
-            angle += localOrbit;
-            worldPosition.xz *= 1.0 + .012*cos(localOrbit + seedPhase);
-            worldPosition.y += .015*sin(localOrbit + seedPhase*1.37);
-        }
+        // Every visual pass evaluates the same Beltoforion orbit.  The point's
+        // baked local offset (disc thickness, HII cloud extent, etc.) is kept
+        // while the shared orbit centre moves, so core and bloom cannot split.
+        float localOrbit = orbitalPhase(galactic.z);
+        vec2 initialOrbit = ellipsePosition(orbit, 0.0);
+        vec2 currentOrbit = ellipsePosition(orbit, localOrbit);
+        worldPosition.xz += currentOrbit - initialOrbit;
+        float angle = uGalaxyPatternPhase;
         float cosine = cos(angle), sine = sin(angle);
         worldPosition.xz = mat2(cosine, -sine, sine, cosine) * worldPosition.xz;
     }
@@ -196,7 +212,8 @@ void main() {
     }
     float bloomPixels = 2.0 * (1.0 + 7.0*uBloomRadius);
     if (uGalaxy > 0.5 && uPass > 2.5)
-        gl_PointSize = min(18.0, corePixels + bloomPixels * (.16 + .20*brightnessT));
+        gl_PointSize = min(34.0, max(corePixels*1.35,
+                           corePixels + bloomPixels * (.78 + .45*brightnessT)));
     else if (uGalaxy > 0.5 && uPass > 1.5)
         gl_PointSize = min(20.0, max(corePixels * 1.55, galactic.w * 1.65));
     else if (uGalaxy > 0.5 && uPass > .5) {
@@ -341,7 +358,9 @@ void main() {
         } else if (vComponent < 2.5) {
             color = vec3(0.0);
         } else {
-            color = mix(vec3(1.0,.54,.60), nebularEmission(vTemperature,.66), .30);
+            // HII colour is dominated by recombination/[O III] emission, with
+            // a warm contribution from the embedded young stellar cluster.
+            color = mix(vec3(1.0,.18,.32), nebularEmission(vTemperature,.92), .43);
         }
         float stellarResponse = vComponent < .5 ? mix(.52,1.32,pow(vDensityT,1.55)) :
                                 mix(.38,1.05,vDensityT);
@@ -358,7 +377,7 @@ void main() {
         float coreRelief = mix(.30,1.0,smooth01((vGalacticRadius-.8)/4.8));
         float componentAlpha = vComponent < .5 ? .30*coreRelief :
                                (vComponent < 1.5 ? .024 :
-                               (vComponent < 2.5 ? .055 : .060));
+                               (vComponent < 2.5 ? .055 : .050));
         float densityResponse = vComponent < .5 ? mix(.38,1.0,pow(vDensityT,1.55)) :
                                 mix(.14,1.0,vDensityT);
         alpha = componentAlpha * uOpacity * densityResponse;
@@ -374,9 +393,19 @@ void main() {
         return;
     }
     if (uGalaxy > 0.5 && uPass > 2.5) {
-        float knot = exp(-mix(2.4,5.8,clamp(uGlowSharpness/10.0,0.0,1.0))*d2);
-        alpha = clamp(alpha * knot * (.72 + .75*uBloomStrength), 0.0, .30);
-        gl_FragColor = vec4(color * alpha, alpha);
+        // Transparent Strömgren volume: a broad low-density gas halo, a weak
+        // limb-brightened shell and a small high-excitation core.  Premultiplied
+        // output keeps overlapping regions luminous without opaque pink discs.
+        float radius = sqrt(d2);
+        float gasHalo = exp(-mix(1.15,2.05,clamp(uGlowSharpness/10.0,0.0,1.0))*d2);
+        float shell = exp(-pow((radius-.62)/.19,2.0));
+        float excitationCore = exp(-7.5*d2);
+        float volume = .58*gasHalo + .16*shell + .26*excitationCore;
+        alpha = clamp((.018 + .090*vDensityT) * uOpacity * volume *
+                      (.72 + .82*uBloomStrength), 0.0, .12);
+        vec3 gasColor = mix(color*.78, min(vec3(1.35),color*1.22+vec3(.18,.12,.20)),
+                            excitationCore);
+        gl_FragColor = vec4(gasColor * alpha, alpha);
         return;
     }
     if (uPass > 0.5) {
@@ -477,11 +506,14 @@ class GpuRealtimePreview:
         self.glGenBuffers(1, ctypes.byref(self.vbo))
         self.metadata_vbo = ctypes.c_uint(0)
         self.glGenBuffers(1, ctypes.byref(self.metadata_vbo))
+        self.orbit_vbo = ctypes.c_uint(0)
+        self.glGenBuffers(1, ctypes.byref(self.orbit_vbo))
         self.count = 0
         self.data_key = None
         self.has_metadata = False
         self.position_buffer_bytes = 0
         self.metadata_buffer_bytes = 0
+        self.orbit_buffer_bytes = 0
         self.last_size = (0, 0)
         self.uniform_value_cache: dict[str, object] = {}
         self.focus_data_key = object()
@@ -617,7 +649,8 @@ class GpuRealtimePreview:
             raise GpuPreviewError("wglMakeCurrent failed")
 
     def upload(self, points: np.ndarray, density: np.ndarray, key=None,
-               metadata: np.ndarray | None = None) -> None:
+               metadata: np.ndarray | None = None,
+               orbits: np.ndarray | None = None) -> None:
         self._make_current()
         # Keep the always-read position/density stream compact. Cosmic-web
         # particles do not carry galaxy metadata, so the former 8-float
@@ -651,6 +684,20 @@ class GpuRealtimePreview:
             self.glVertexAttrib4f(1, 0.0, 0.0, 0.0, 0.0)
             self.has_metadata = False
             self.metadata_buffer_bytes = 0
+        if orbits is not None:
+            orbit_values = np.ascontiguousarray(orbits, dtype=np.float32)
+            if orbit_values.shape != (len(points), 4):
+                raise ValueError("galaxy orbits must have shape (particle_count, 4)")
+            self.glBindBuffer(GL_ARRAY_BUFFER, self.orbit_vbo.value)
+            self.glBufferData(GL_ARRAY_BUFFER, orbit_values.nbytes,
+                              orbit_values.ctypes.data_as(ctypes.c_void_p), GL_STATIC_DRAW)
+            self.orbit_buffer_bytes = orbit_values.nbytes
+            self.glEnableVertexAttribArray(2)
+            self.glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, 16, None)
+        else:
+            self.glDisableVertexAttribArray(2)
+            self.glVertexAttrib4f(2, 0.0, 0.0, 0.0, 0.0)
+            self.orbit_buffer_bytes = 0
         self.count = len(packed)
         self.data_key = key
         self.focus_data_key = object()
@@ -762,12 +809,15 @@ class GpuRealtimePreview:
         pattern_speed = float(settings.get("galaxy_pattern_speed", 0.0))
         self._uniform1f("uGalaxyPatternPhase",
                         math.remainder(galaxy_time * pattern_speed, 2.0 * math.pi), cache=False)
-        self._uniform1f("uGalaxyFlowPhase",
-                        math.remainder(galaxy_time * (2.0 * math.pi / 48.0), 2.0 * math.pi), cache=False)
         orbit_speed = max(0.0, min(4.0, float(settings.get("galaxy_orbit_speed", 1.0))))
-        self._uniform1f("uGalaxyOrbitPhase",
-                        math.remainder(galaxy_time * orbit_speed * (2.0 * math.pi / 120.0),
-                                       2.0 * math.pi), cache=False)
+        chunk = int(galaxy_time // 1024.0)
+        self._uniform3f("uGalaxyOrbitClock",
+                        (math.fmod(galaxy_time, 1024.0), float(chunk % 4096),
+                         float(chunk // 4096)), cache=False)
+        self._uniform1f("uGalaxyOrbitSpeed", orbit_speed, cache=False)
+        self._uniform1f("uGalaxyPerturbN", float(settings.get("galaxy_perturb_n", 0.0)))
+        self._uniform1f("uGalaxyPerturbDamping",
+                        float(settings.get("galaxy_perturb_damping", 0.0)))
         effective_source = (max(1.0, float(settings.get("source_particle_count", self.count))) *
                             max(.05, min(1.0, float(settings.get("sample", 1.0)))))
         representation_ratio = effective_source / max(1, self.count)
@@ -836,6 +886,8 @@ class GpuRealtimePreview:
                 self.glDeleteBuffers(1, ctypes.byref(self.vbo))
             if getattr(self, "metadata_vbo", None) and self.metadata_vbo.value:
                 self.glDeleteBuffers(1, ctypes.byref(self.metadata_vbo))
+            if getattr(self, "orbit_vbo", None) and self.orbit_vbo.value:
+                self.glDeleteBuffers(1, ctypes.byref(self.orbit_vbo))
             if getattr(self, "vao", None) and self.vao.value:
                 self.glDeleteVertexArrays(1, ctypes.byref(self.vao))
             if getattr(self, "program", 0):
