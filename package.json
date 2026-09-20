@@ -1,6 +1,6 @@
 {
   "name": "rioptix",
-  "version": "1.8.1",
+  "version": "1.8.2",
   "private": true,
   "description": "Private Windows CUDA/OptiX cosmic-web and procedural-galaxy renderer",
   "scripts": {

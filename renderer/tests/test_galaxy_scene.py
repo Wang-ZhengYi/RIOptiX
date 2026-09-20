@@ -42,6 +42,12 @@ class GalaxySceneTests(unittest.TestCase):
         self.assertTrue(first.positions.flags.c_contiguous)
         # World coordinates are kpc even though controls are parsecs.
         self.assertLess(float(np.percentile(np.linalg.norm(first.positions[:, (0, 2)], axis=1), 99.9)), 30)
+        # The visible disc must taper near the configured optical radius.  A
+        # previous double-wound density wave created an artificial one-sided
+        # streamer extending far outside the galaxy.
+        radial = np.linalg.norm(first.positions[:, (0, 2)], axis=1)
+        self.assertLess(float(np.percentile(radial, 99.5)),
+                        self.parameters.radius / 1000.0 * 1.32)
 
     def test_all_3d_material_components_are_present(self) -> None:
         scene = generate_galaxy(self.parameters)

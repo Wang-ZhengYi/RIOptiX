@@ -13,7 +13,7 @@ git log -5 --oneline --decorate
 Get-Content .\VERSION
 ```
 
-预期基线：`main` 包含 `v1.8.1` 的稳定密度波动画、星族分层、聚簇 HII、遮光尘埃和无画质降级的自由浏览性能优化。先阅读根目录 `AGENTS.md`，再根据任务定位源码；不要先重写架构或重新生成缓存。
+预期基线：`main` 包含 `v1.8.2` 的自然单层密度波、长期稳定动画、星族分层、聚簇 HII、遮光尘埃和无画质降级的自由浏览性能优化。先阅读根目录 `AGENTS.md`，再根据任务定位源码；不要先重写架构或重新生成缓存。
 
 ## 当前产品状态
 
@@ -87,7 +87,7 @@ Get-Content .\VERSION
 
 ## 当前验证基线
 
-`v1.8.1` 最后在以下环境验证：
+`v1.8.2` 最后在以下环境验证：
 
 - Windows 11 x64，build 26200；
 - NVIDIA GeForce RTX 3070 8 GiB，驱动 591.86，Compute Capability 8.6；

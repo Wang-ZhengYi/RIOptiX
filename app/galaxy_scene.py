@@ -81,8 +81,11 @@ class GalaxyParameters:
     sample_multiplier: float = 1.0
     gas: int = 80000
     dust: int = 60000
-    hii_regions: int = 360
-    hii_particles: int = 4
+    # HII regions are unresolved star-forming complexes at galaxy scale.  A
+    # smaller number of softly sampled complexes looks much closer to an
+    # optical survey image than hundreds of opaque pink point markers.
+    hii_regions: int = 180
+    hii_particles: int = 8
     show_stars: bool = True
     show_gas: bool = True
     show_dust: bool = True
@@ -188,15 +191,23 @@ def _eccentricity(radius: np.ndarray, p: GalaxyParameters) -> np.ndarray:
 
 
 def _orbit(radius: np.ndarray, theta: np.ndarray, p: GalaxyParameters) -> tuple[np.ndarray, np.ndarray]:
-    a = np.asarray(radius, np.float32); b = a * _eccentricity(a, p)
-    beta = -a * p.angular_offset
-    ct, st, cb, sb = np.cos(theta), np.sin(theta), np.cos(beta), np.sin(beta)
-    x = a * ct * cb - b * st * sb
-    z = a * ct * sb + b * st * cb
+    # Use one spiral mechanism only.  The earlier implementation placed
+    # particles on a logarithmic arm and then rotated every eccentric orbit by
+    # ``radius * angular_offset``.  Those two independent windings produced
+    # hooks, closed loops and a one-sided tail.  Eccentricity now gives the
+    # disc a mild fixed oval shape while _spiral_theta owns all radial phase.
+    a = np.asarray(radius, np.float32)
+    axis_ratio = np.clip(_eccentricity(a, p), .72, 1.18)
+    disturbance = np.ones_like(a)
     if p.ellipse_disturbances and p.disturbance_damping > 0:
-        phase = theta * (2 * p.ellipse_disturbances)
-        x += a / p.disturbance_damping * np.sin(phase)
-        z += a / p.disturbance_damping * np.cos(phase)
+        phase = theta * p.ellipse_disturbances + a / max(p.radius, 1.0) * np.pi
+        disturbance += np.sin(phase) / p.disturbance_damping
+    x0 = a * disturbance * np.cos(theta)
+    z0 = a * disturbance * axis_ratio * np.sin(theta)
+    orientation = np.radians(18.0)
+    co, si = np.cos(orientation), np.sin(orientation)
+    x = x0 * co - z0 * si
+    z = x0 * si + z0 * co
     return x.astype(np.float32), z.astype(np.float32)
 
 
@@ -211,7 +222,10 @@ def _angular_velocity(radius: np.ndarray, p: GalaxyParameters) -> np.ndarray:
 
 
 def _outer_taper(radius: np.ndarray, p: GalaxyParameters) -> np.ndarray:
-    start, end = p.radius * .85, p.radius * 1.65
+    # The input radius denotes the visible optical disc.  The old 1.65R tail
+    # left a few highly coherent particles far beyond the disc and read as a
+    # tidal streamer even for an isolated galaxy.
+    start, end = p.radius * .82, p.radius * 1.28
     t = np.clip((radius - start) / max(end - start, 1.0), 0, 1)
     return 1.0 - t * t * (3.0 - 2.0 * t)
 
@@ -222,7 +236,7 @@ def _sample_exponential(rng: np.random.Generator, count: int, p: GalaxyParameter
         return np.empty(0, np.float32)
     result = np.empty(count, np.float32); filled = 0
     scale_length = p.radius / 3.7 * scale
-    maximum = p.radius * 1.69
+    maximum = p.radius * 1.32
     f_min, f_max = 1 - np.exp(-minimum / scale_length), 1 - np.exp(-maximum / scale_length)
     while filled < count:
         batch = max(1024, int((count - filled) * 1.4))
@@ -239,7 +253,16 @@ def _spiral_theta(rng: np.random.Generator, radius: np.ndarray, p: GalaxyParamet
     random_theta = rng.uniform(0, 2 * np.pi, count)
     arm = rng.integers(0, p.arms, count)
     radius_kpc = np.maximum(radius / 1000.0, .12)
-    center = np.log(radius_kpc) / np.tan(np.radians(p.pitch_angle_deg))
+    # A real grand-design arm starts outside the bar/bulge and maintains an
+    # approximately constant pitch over the optical disc.  Clamp the inner
+    # reference radius so log(r) cannot create several tiny turns at the
+    # nucleus.  The website angular-offset control changes winding strength,
+    # but no longer adds a second radius-dependent rotation in _orbit.
+    inner_kpc = max(.65, p.core_radius * .32 / 1000.0, p.radius * .075 / 1000.0)
+    winding = np.clip(abs(p.angular_offset) / .0004, .35, 2.20)
+    handedness = -1.0 if p.angular_offset < 0 else 1.0
+    center = handedness * winding * np.log(np.maximum(radius_kpc, inner_kpc) / inner_kpc)
+    center /= np.tan(np.radians(p.pitch_angle_deg))
     center += arm * (2 * np.pi / p.arms) + offset
     # Low-frequency corrugation and sparse feathers prevent mathematically
     # perfect logarithmic rings while remaining deterministic and coherent.
@@ -255,7 +278,10 @@ def _spiral_theta(rng: np.random.Generator, radius: np.ndarray, p: GalaxyParamet
     # Keeping a substantial inter-arm population avoids two rigid luminous
     # tubes and produces the ragged, feathered arms seen in nearby discs.
     probability = np.clip(fraction * (.28 + .72 * p.arm_strength), 0, .92)
-    return np.where(rng.random(count) < probability, arm_theta, random_theta).astype(np.float32)
+    inner_fade = np.clip((radius_kpc - inner_kpc * .72) / max(inner_kpc * .58, .2), 0, 1)
+    inner_fade = inner_fade * inner_fade * (3.0 - 2.0 * inner_fade)
+    arm_member = rng.random(count) < probability * inner_fade
+    return np.where(arm_member, arm_theta, random_theta).astype(np.float32)
 
 
 def _temperature_metadata(temperature: np.ndarray) -> np.ndarray:
@@ -268,14 +294,21 @@ def _stellar_population(rng: np.random.Generator, count: int, p: GalaxyParameter
                         scale_height_pc: float, arm_fraction: float,
                         radial_scale: float = 1.0) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     radius = _sample_exponential(rng, count, p, radial_scale)
-    theta = _spiral_theta(rng, radius, p, arm_fraction, .40)
+    # Older populations are dynamically hotter and therefore much less
+    # confined to the mathematical arm ridge than short-lived blue stars.
+    arm_width = .75 + .65 * (1.0 - arm_fraction)
+    theta = _spiral_theta(rng, radius, p, arm_fraction, arm_width)
     x, z = _orbit(radius, theta, p)
     height_scale = p.disk_sigma / 300.0
     y = rng.normal(0, scale_height_pc * height_scale, count)
     positions = (np.column_stack((x, y, z)) / 1000.0).astype(np.float32)
     spec = rng.choice(np.asarray(spectral_indices), count, p=np.asarray(probabilities))
     temperatures = SPECTRAL_TEMPERATURE[spec] * rng.lognormal(0, .035, count)
-    brightness = SPECTRAL_BRIGHTNESS[spec] * rng.lognormal(-.08, .32, count)
+    # Most stars in an external galaxy are unresolved background light; only
+    # the luminous tail should become individually visible.  The narrower
+    # distribution also prevents ordinary old stars from turning into a field
+    # of equal-sized white beads in the realtime renderer.
+    brightness = SPECTRAL_BRIGHTNESS[spec] * rng.lognormal(-.20, .25, count)
     brightness *= np.sqrt(_outer_taper(radius, p))
     size = SPECTRAL_SIZE[spec] * rng.lognormal(-.08, .24, count)
     metadata = np.column_stack((np.full(count, STAR), _temperature_metadata(temperatures),
@@ -301,7 +334,7 @@ def _bulge(rng: np.random.Generator, count: int, p: GalaxyParameters
                                  result * cos_theta * .82,
                                  result * sin_theta * np.sin(phi))).astype(np.float32) / 1000.0
     spec = rng.choice(np.array([4, 5, 6]), count, p=(.10, .50, .40))
-    brightness = SPECTRAL_BRIGHTNESS[spec] * (1.2 + 2.3 * np.exp(-result / scale))
+    brightness = SPECTRAL_BRIGHTNESS[spec] * (.72 + 1.20 * np.exp(-result / scale))
     metadata = np.column_stack((np.full(count, STAR), _temperature_metadata(SPECTRAL_TEMPERATURE[spec]),
                                 _angular_velocity(result, p) * .32,
                                 np.clip(SPECTRAL_SIZE[spec] * 1.15, .7, 2.0))).astype(np.float32)
@@ -327,19 +360,19 @@ def _bar(rng: np.random.Generator, count: int, p: GalaxyParameters
     metadata = np.column_stack((np.full(count, STAR), _temperature_metadata(SPECTRAL_TEMPERATURE[spec]),
                                 _angular_velocity(radius, p) * .55,
                                 np.clip(SPECTRAL_SIZE[spec], .65, 1.8))).astype(np.float32)
-    brightness = (SPECTRAL_BRIGHTNESS[spec] * rng.lognormal(.05, .20, count)).astype(np.float32)
+    brightness = (SPECTRAL_BRIGHTNESS[spec] * rng.lognormal(-.18, .18, count)).astype(np.float32)
     return positions, brightness, metadata
 
 
 def _gas(rng: np.random.Generator, count: int, p: GalaxyParameters
          ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     radius = _sample_exponential(rng, count, p, 1.3)
-    theta = _spiral_theta(rng, radius, p, .48, 1.00)
+    theta = _spiral_theta(rng, radius, p, .68, .78)
     x, z = _orbit(radius, theta, p)
     y = rng.normal(0, 40.0 * p.disk_sigma / 300.0, count)
     positions = (np.column_stack((x, y, z)) / 1000.0).astype(np.float32)
     ionization = np.clip(rng.normal(.48 + .20 * np.exp(-radius / p.radius), .15, count), 0, 1)
-    brightness = rng.lognormal(-.45, .35, count) * (.55 + .45 * p.arm_strength)
+    brightness = rng.lognormal(-1.00, .28, count) * (.55 + .45 * p.arm_strength)
     size = np.clip(rng.lognormal(.85, .24, count), 1.5, 7.0)
     metadata = np.column_stack((np.full(count, GAS), ionization,
                                 _angular_velocity(radius, p), size)).astype(np.float32)
@@ -349,8 +382,9 @@ def _gas(rng: np.random.Generator, count: int, p: GalaxyParameters
 def _dust(rng: np.random.Generator, count: int, p: GalaxyParameters,
           filaments: bool) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     radius = _sample_exponential(rng, count, p, .85, minimum=p.radius * .14)
-    theta = _spiral_theta(rng, radius, p, .96, .22 if filaments else .34,
-                          offset=-.13 if filaments else -.08)
+    theta = _spiral_theta(rng, radius, p, .80 if filaments else .55,
+                          .36 if filaments else .72,
+                          offset=-.09 if filaments else -.04)
     x, z = _orbit(radius, theta, p)
     y = rng.laplace(0, 20.0 * p.disk_sigma / 300.0, count)
     positions = (np.column_stack((x, y, z)) / 1000.0).astype(np.float32)
@@ -370,29 +404,29 @@ def _hii(rng: np.random.Generator, regions: int, particles: int, p: GalaxyParame
     # every region independently along the spiral equation creates a dotted
     # neon tube; clustered parents instead produce the patchy HII knots seen
     # in PHANGS/JWST discs.
-    regions_per_complex = 12
+    regions_per_complex = 8
     complex_count = max(1, int(np.ceil(regions / regions_per_complex)))
     parent_radius = _sample_exponential(rng, complex_count, p, 1.0, minimum=p.radius * .14)
     parent_theta = _spiral_theta(rng, parent_radius, p, 1.0, .18, offset=.035)
     parent_x, parent_z = _orbit(parent_radius, parent_theta, p)
     parent = np.column_stack((parent_x, rng.normal(0, 12.0, complex_count), parent_z)) / 1000.0
     centers = np.repeat(parent, regions_per_complex, axis=0)[:regions]
-    complex_scatter = rng.lognormal(np.log(.18), .34, regions)
+    complex_scatter = rng.lognormal(np.log(.11), .30, regions)
     centers += rng.normal(0, 1, (regions, 3)) * complex_scatter[:, None]
     centers[:, 1] *= .32 * p.disk_sigma / 300.0
     radius = np.hypot(centers[:, 0], centers[:, 2]) * 1000.0
     repeated = np.repeat(centers, particles, axis=0)
-    physical_size = rng.lognormal(np.log(.045), .40, regions)  # kpc
+    physical_size = rng.lognormal(np.log(.034), .32, regions)  # kpc
     scatter = np.repeat(physical_size, particles)
     offsets = rng.normal(0, 1, (len(repeated), 3)).astype(np.float32) * scatter[:, None]
     offsets[:, 1] *= .45
     positions = (repeated + offsets).astype(np.float32)
     local = np.linalg.norm(offsets, axis=1) / np.maximum(scatter, 1e-6)
-    brightness = (1.2 + np.repeat(np.clip(physical_size * 65, .7, 5.0), particles))
-    brightness *= np.exp(-.25 * local * local)
+    brightness = (.32 + np.repeat(np.clip(physical_size * 18, .18, 1.15), particles))
+    brightness *= np.exp(-.55 * local * local)
     ionization = np.clip(rng.normal(.52, .16, len(repeated)), 0, 1)
     speed = np.repeat(_angular_velocity(radius, p), particles)
-    size = np.clip(1.5 + np.repeat(physical_size * 16, particles) - .15 * local, 1.0, 3.2)
+    size = np.clip(.8 + np.repeat(physical_size * 10, particles) - .10 * local, .65, 1.7)
     metadata = np.column_stack((np.full(len(repeated), HII), ionization, speed, size)).astype(np.float32)
     return positions, np.maximum(brightness, .08).astype(np.float32), metadata
 
@@ -404,8 +438,11 @@ def generate_galaxy(parameters: GalaxyParameters = GalaxyParameters()) -> Galaxy
     # the production Blender model while still allowing tiny deterministic
     # test scenes.
     total_stars = p.stars
-    bulge_count = int(round(total_stars * .16))
-    bar_count = int(round(total_stars * .08))
+    # A compact luminosity profile is produced by blending, not by packing a
+    # quarter of the point budget into the centre.  These fractions retain a
+    # physical bulge/bar without creating an opaque white plate.
+    bulge_count = int(round(total_stars * .10))
+    bar_count = int(round(total_stars * .04))
     disk_count = total_stars - bulge_count - bar_count
     young_count = int(round(disk_count * p.young_fraction))
     mid_count = int(round(disk_count * p.intermediate_fraction))
@@ -414,9 +451,9 @@ def generate_galaxy(parameters: GalaxyParameters = GalaxyParameters()) -> Galaxy
     components: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []
     if p.show_stars:
         components.extend((
-            _stellar_population(rng, young_count, p, (0, 1, 2), (.03, .30, .67), 80, .96),
-            _stellar_population(rng, mid_count, p, (3, 4), (.45, .55), 250, .48),
-            _stellar_population(rng, old_count, p, (5, 6), (.55, .45), 550, .16),
+            _stellar_population(rng, young_count, p, (0, 1, 2), (.03, .30, .67), 80, .78),
+            _stellar_population(rng, mid_count, p, (3, 4), (.45, .55), 210, .30),
+            _stellar_population(rng, old_count, p, (5, 6), (.55, .45), 430, .05),
             _bulge(rng, bulge_count, p),
             _bar(rng, bar_count, p),
         ))

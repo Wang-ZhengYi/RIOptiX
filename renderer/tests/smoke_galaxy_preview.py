@@ -40,7 +40,7 @@ def main() -> int:
         "density_lmin": float(np.percentile(logs, 2)),
         "density_lmax": float(np.percentile(logs, 98)),
         "delta": -.2, "pointsize": .9, "structsize": 2.5,
-        "opacity": .64, "iso": 108.0, "dark": 800.0, "floor": .48,
+        "opacity": .64, "iso": 145.0, "dark": 800.0, "floor": .48,
         "glow_sharpness": 4.2, "far_glow": .45, "bloom_strength": .52,
         "bloom_radius": .46, "bloom_threshold": .48, "compression": 1.35,
         "sharpen": .35, "sharpen_radius": 1.8, "sample": 1.0,

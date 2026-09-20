@@ -159,6 +159,8 @@ void main() {
     float py = dot(rel, uUp) / max(z * uTanHalfFov / aspect, 1e-5);
     gl_Position = vec4(px, py, 0.0, 1.0);
     float base = mix(uPointSize, uStructSize, uContinuous);
+    float brightnessT = clamp((log(max(particle.w, 1e-12)) - uLogMin) /
+                              max(uLogMax - uLogMin, 1e-6), 0.0, 1.0);
     if (uGalaxy > 0.5)
         base = uPointSize * max(.35, galactic.w);
     float projected = base * (uViewport.y/(2.0*uTanHalfFov)) / max(z, 0.2);
@@ -167,17 +169,36 @@ void main() {
     // discrete particles; using them for the web turns haloes into soft blobs.
     float continuousPixels = clamp(0.70 + 0.28*uStructSize, 0.70, 2.40);
     float corePixels = mix(clamp(projected, 0.65, 14.0), continuousPixels, uContinuous);
-    if (uGalaxy > 0.5)
-        corePixels = clamp(base * (.55 + 12.0/max(z,1.0)), .65, 8.0);
+    if (uGalaxy > 0.5) {
+        // An external galaxy is unresolved surface light, not a cloud of
+        // macroscopic marbles.  Keep ordinary stars sub-pixel and reserve a
+        // visible core for the luminous tail and compact HII complexes.
+        if (galactic.x < .5)
+            corePixels = clamp(.74 + .58*pow(brightnessT,2.4) + 1.6/max(z,2.0), .74, 1.70);
+        else if (galactic.x < 1.5)
+            corePixels = clamp(.70 + .16*galactic.w + 1.0/max(z,3.0), .70, 1.80);
+        else if (galactic.x < 2.5)
+            corePixels = clamp(1.4 + .48*galactic.w, 1.5, 5.0);
+        else
+            corePixels = clamp(.90 + .38*galactic.w + 1.4/max(z,2.0), .95, 2.35);
+    }
     float bloomPixels = 2.0 * (1.0 + 7.0*uBloomRadius);
     if (uGalaxy > 0.5 && uPass > 2.5)
-        gl_PointSize = min(32.0, corePixels + bloomPixels * .68);
+        gl_PointSize = min(18.0, corePixels + bloomPixels * (.16 + .20*brightnessT));
     else if (uGalaxy > 0.5 && uPass > 1.5)
-        gl_PointSize = min(32.0, max(corePixels * 1.8, galactic.w * 2.2));
+        gl_PointSize = min(20.0, max(corePixels * 1.55, galactic.w * 1.65));
+    else if (uGalaxy > 0.5 && uPass > .5) {
+        // Every unresolved stellar population contributes a very faint broad
+        // surface-brightness layer; only the luminous tail receives strong
+        // bloom.  This fills the optical disc without enlarging star cores.
+        float populationHaze = mix(.62,.12,smoothstep(0.0,1.0,(galactic.y-.16)/.48));
+        float bloomScale = galactic.x < .5 ? populationHaze + .28*pow(brightnessT,3.0) :
+                           (galactic.x < 1.5 ? .62 : .0);
+        gl_PointSize = min(16.0, max(corePixels, corePixels + bloomPixels*bloomScale));
+    }
     else
         gl_PointSize = uPass > 0.5 ? min(40.0, corePixels + bloomPixels) : corePixels;
-    vDensityT = clamp((log(max(particle.w, 1e-12)) - uLogMin) /
-                      max(uLogMax - uLogMin, 1e-6), 0.0, 1.0);
+    vDensityT = brightnessT;
     vDistance = distance;
     vValid = 1.0;
     vComponent = galactic.x;
@@ -291,14 +312,18 @@ void main() {
     if (uGalaxy > 0.5) {
         if (vComponent < .5) {
             color = blackbodyColor(vTemperature);
+            float starLuma = dot(color,vec3(.2126,.7152,.0722));
+            color = clamp(mix(vec3(starLuma),color,1.30),vec3(0.0),vec3(1.25));
         } else if (vComponent < 1.5) {
-            color = mix(vec3(.08,.16,.28), nebularEmission(vTemperature,.18), .24);
+            color = mix(vec3(.055,.085,.115), nebularEmission(vTemperature,.10), .11);
         } else if (vComponent < 2.5) {
             color = vec3(0.0);
         } else {
-            color = mix(nebularEmission(vTemperature,1.0), vec3(1.0,.42,.48), .45);
+            color = mix(vec3(1.0,.54,.60), nebularEmission(vTemperature,.66), .30);
         }
-        color *= attenuation * max(.04, uIso/100.0) * mix(.55, 1.45, vDensityT);
+        float stellarResponse = vComponent < .5 ? mix(.52,1.32,pow(vDensityT,1.55)) :
+                                mix(.38,1.05,vDensityT);
+        color *= attenuation * max(.04, uIso/100.0) * stellarResponse;
     } else {
         color *= mix(1.0, 1.45, uWebParity);
     }
@@ -308,11 +333,13 @@ void main() {
         // Hundreds of thousands of overlapping stars must not saturate the
         // whole disc.  Gas/dust stay faint and volumetric; compact HII knots
         // retain enough energy to read through the stellar background.
-        float coreRelief = mix(.38,1.0,smooth01((vGalacticRadius-1.0)/4.5));
-        float componentAlpha = vComponent < .5 ? .11*coreRelief :
-                               (vComponent < 1.5 ? .045 :
-                               (vComponent < 2.5 ? .060 : .10));
-        alpha = componentAlpha * uOpacity * mix(.18, 1.0, vDensityT);
+        float coreRelief = mix(.30,1.0,smooth01((vGalacticRadius-.8)/4.8));
+        float componentAlpha = vComponent < .5 ? .30*coreRelief :
+                               (vComponent < 1.5 ? .024 :
+                               (vComponent < 2.5 ? .055 : .060));
+        float densityResponse = vComponent < .5 ? mix(.38,1.0,pow(vDensityT,1.55)) :
+                                mix(.14,1.0,vDensityT);
+        alpha = componentAlpha * uOpacity * densityResponse;
     }
     alpha = mix(alpha, max(alpha, (.04 + vDensityT*(.90-.04))*uOpacity), uWebParity);
     if (uGalaxy > 0.5 && uPass > 1.5 && uPass < 2.5) {
@@ -320,13 +347,13 @@ void main() {
         // lanes seen in optical/NIR images without painting additive brown
         // blobs over the stellar disc.
         float lane = exp(-mix(2.4,5.2,vTemperature)*d2);
-        alpha = clamp((.025 + .13*vDensityT) * uOpacity * lane, 0.0, .22);
+        alpha = clamp((.010 + .060*vDensityT) * uOpacity * lane, 0.0, .085);
         gl_FragColor = vec4(0.0,0.0,0.0,alpha);
         return;
     }
     if (uGalaxy > 0.5 && uPass > 2.5) {
-        float knot = exp(-mix(2.0,5.0,clamp(uGlowSharpness/10.0,0.0,1.0))*d2);
-        alpha = clamp(alpha * knot * (1.25 + 1.7*uBloomStrength), 0.0, .88);
+        float knot = exp(-mix(2.4,5.8,clamp(uGlowSharpness/10.0,0.0,1.0))*d2);
+        alpha = clamp(alpha * knot * (.72 + .75*uBloomStrength), 0.0, .30);
         gl_FragColor = vec4(color * alpha, alpha);
         return;
     }
@@ -334,11 +361,15 @@ void main() {
         float luminance = dot(color, vec3(0.2126,0.7152,0.0722));
         float brightSignal = uGalaxy > 0.5 ? vDensityT : max(luminance, vDensityT);
         float bright = smooth01((brightSignal-uBloomThreshold)/max(1.0-uBloomThreshold,0.05));
-        if (uGalaxy > 0.5 && vComponent < .5) bright = max(bright,.075);
-        if (uGalaxy > 0.5 && vComponent > .5 && vComponent < 1.5) bright = max(bright,.040);
+        if (uGalaxy > 0.5 && vComponent < .5)
+            bright = (mix(.22,.018,smooth01((vTemperature-.16)/.48)) +
+                      .92*smooth01((vDensityT-.72)/.28)) *
+                     mix(.40,1.0,smooth01((vGalacticRadius-.7)/4.2));
+        if (uGalaxy > 0.5 && vComponent > .5 && vComponent < 1.5)
+            bright = .055 + .16*bright;
         float farBoost = 1.0 + uFarGlow * smooth01(vDistance/500.0);
         if (uGalaxy > 0.5)
-            farBoost *= vComponent > 2.5 ? 2.2 : (vComponent < .5 ? 1.55 : 1.15);
+            farBoost *= vComponent > 2.5 ? 1.25 : (vComponent < .5 ? 1.10 : .72);
         alpha *= exp(-mix(3.0,7.0,clamp(uGlowSharpness/10.0,0.0,1.0))*d2) *
                  uBloomStrength * farBoost * bright;
         gl_FragColor = vec4(color * alpha, alpha);
