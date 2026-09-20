@@ -100,6 +100,7 @@ uniform float uBloomRadius;
 uniform float uGalaxy;
 uniform float uGalaxyPatternPhase;
 uniform float uGalaxyFlowPhase;
+uniform float uGalaxyOrbitPhase;
 uniform int uFocusCount;
 uniform vec3 uFocus[16];
 varying float vDensityT;
@@ -128,6 +129,17 @@ void main() {
         float orbitResponse = mix(.72,1.18,clamp(galactic.z/3.3,0.0,1.0));
         float streaming = flowAmplitude * orbitResponse * sin(uGalaxyFlowPhase + seedPhase);
         float angle = uGalaxyPatternPhase + streaming;
+        // The diffuse density-wave light stays coherent, while resolved star
+        // cores circulate through it.  Integer harmonics make every orbit
+        // close exactly when uGalaxyOrbitPhase wraps at 2*pi, so visible
+        // differential motion never accumulates long-session distortion.
+        if (galactic.x < .5 && uPass < .5) {
+            float orbitHarmonic = 1.0 + floor(clamp(galactic.z/3.3,0.0,.9999)*4.0);
+            float localOrbit = uGalaxyOrbitPhase * orbitHarmonic;
+            angle += localOrbit;
+            worldPosition.xz *= 1.0 + .012*cos(localOrbit + seedPhase);
+            worldPosition.y += .015*sin(localOrbit + seedPhase*1.37);
+        }
         float cosine = cos(angle), sine = sin(angle);
         worldPosition.xz = mat2(cosine, -sine, sine, cosine) * worldPosition.xz;
     }
@@ -314,6 +326,16 @@ void main() {
             color = blackbodyColor(vTemperature);
             float starLuma = dot(color,vec3(.2126,.7152,.0722));
             color = clamp(mix(vec3(starLuma),color,1.30),vec3(0.0),vec3(1.25));
+            // Population-aware colour separation: the compact K/M-dominated
+            // bulge is red-gold, while hot young disc/arm stars are blue-white.
+            // Temperature still supplies the base spectrum; these weights
+            // model population mixing and dust reddening rather than a fixed
+            // arbitrary galaxy palette.
+            float centralPopulation = 1.0-smooth01((vGalacticRadius-.45)/3.4);
+            float hotPopulation = smooth01((vTemperature-.34)/.46);
+            float discPopulation = smooth01((vGalacticRadius-1.4)/6.2);
+            color = mix(color,vec3(1.00,.34,.14),.54*centralPopulation*(1.0-.35*hotPopulation));
+            color = mix(color,vec3(.30,.62,1.00),discPopulation*(.28+.48*hotPopulation));
         } else if (vComponent < 1.5) {
             color = mix(vec3(.055,.085,.115), nebularEmission(vTemperature,.10), .11);
         } else if (vComponent < 2.5) {
@@ -742,6 +764,10 @@ class GpuRealtimePreview:
                         math.remainder(galaxy_time * pattern_speed, 2.0 * math.pi), cache=False)
         self._uniform1f("uGalaxyFlowPhase",
                         math.remainder(galaxy_time * (2.0 * math.pi / 48.0), 2.0 * math.pi), cache=False)
+        orbit_speed = max(0.0, min(4.0, float(settings.get("galaxy_orbit_speed", 1.0))))
+        self._uniform1f("uGalaxyOrbitPhase",
+                        math.remainder(galaxy_time * orbit_speed * (2.0 * math.pi / 120.0),
+                                       2.0 * math.pi), cache=False)
         effective_source = (max(1.0, float(settings.get("source_particle_count", self.count))) *
                             max(.05, min(1.0, float(settings.get("sample", 1.0)))))
         representation_ratio = effective_source / max(1, self.count)

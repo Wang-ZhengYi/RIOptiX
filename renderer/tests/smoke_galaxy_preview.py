@@ -50,6 +50,7 @@ def main() -> int:
         "colors": [(0.0, (0.0, .02, .05)), (1.0, (1.0, 1.0, 1.0))],
         "galaxy_mode": True, "galaxy_time": 8.0,
         "galaxy_pattern_speed": scene.parameters.pattern_speed,
+        "galaxy_orbit_speed": 1.0,
     }
     root.update_idletasks(); root.update()
     settings["galaxy_time"] = 0.0

@@ -53,6 +53,7 @@ assert(guiSource.includes("generate_mode_csv") && guiSource.includes('"预设路
 assert(guiSource.includes("capture_camera_keyframe"), "interactive camera keyframe capture is missing");
 assert(guiSource.includes("_render_realtime_frame") && guiSource.includes("request_realtime_preview"), "lightweight realtime preview is missing");
 assert(gpuPreviewSource.includes("uGalaxyPatternPhase") && gpuPreviewSource.includes("uGalaxyFlowPhase"), "bounded galaxy animation phases are missing");
+assert(gpuPreviewSource.includes("uGalaxyOrbitPhase") && gpuPreviewSource.includes("orbitHarmonic"), "visible closed stellar orbits are missing");
 assert(!gpuPreviewSource.includes("galactic.z - uPatternSpeed"), "galaxy preview still accumulates destructive differential shear");
 assert(galaxySource.includes("inner_kpc") && galaxySource.includes("arm_member"), "galaxy arms do not fade naturally into the bulge");
 assert(!galaxySource.includes("beta = -a * p.angular_offset"), "galaxy geometry still double-winds logarithmic arms with rotating ellipses");

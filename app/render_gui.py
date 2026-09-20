@@ -151,6 +151,8 @@ ZH_EN = {
     "连续结构": "Continuous structure", "离散粒子": "Discrete particles", "Windows 兼容 · H.264": "Windows compatible · H.264",
     "场景  /  SCENE": "SCENE", "暗物质宇宙网": "Dark-matter cosmic web",
     "程序化星系": "Procedural galaxy", "星系参数  /  GALAXY": "GALAXY PARAMETERS",
+    "星系观测  /  GALAXY VIEW": "GALAXY VIEW",
+    "星族物理色 · 稳定密度波 · 可见闭合恒星轨道": "Physical stellar colours · Stable density wave · Closed stellar orbits",
     "星系半径": "Galaxy radius", "核球半径": "Bulge radius", "角偏移": "Angular offset",
     "内偏心率": "Inner eccentricity", "外偏心率": "Outer eccentricity",
     "椭圆扰动数": "Ellipse disturbances", "扰动衰减": "Disturbance damping",
@@ -161,7 +163,9 @@ ZH_EN = {
     "气体": "Gas", "尘埃": "Dust", "尘埃纤维": "Dust filaments",
     "盘面厚度": "Disc thickness", "恒星数量": "Stars",
     "气体数量": "Gas", "尘埃数量": "Dust", "HII 区数量": "HII regions",
-    "密度波速度": "Pattern speed", "动态旋转": "Animate", "网站预设": "Website preset",
+    "恒星点大小": "Stellar point size", "弥散盘辉光": "Diffuse-disc glow",
+    "密度波速度": "Pattern speed", "恒星轨道速度": "Stellar orbit speed",
+    "动态旋转": "Animate", "网站预设": "Website preset",
     "重新生成": "Regenerate", "程序化生成 · 不需要数据文件": "Procedural · no data file required",
     "场景": "Scene",
 }
@@ -401,6 +405,7 @@ class RenderWindow:
         self.galaxy_show_filaments_var = tk.BooleanVar(value=True)
         self.galaxy_show_hii_var = tk.BooleanVar(value=True)
         self.galaxy_pattern_var = tk.DoubleVar(value=.002)
+        self.galaxy_orbit_speed_var = tk.DoubleVar(value=1.0)
         self.galaxy_animate_var = tk.BooleanVar(value=True)
         self.galaxy_seed_var = tk.IntVar(value=731947)
         self.galaxy_metadata: np.ndarray | None = None
@@ -902,7 +907,7 @@ class RenderWindow:
                 widget.configure(cursor="hand2")
             return body
         def slider(parent: tk.Frame, label: str, variable: tk.Variable, low: float, high: float,
-                   resolution: float, command=None, dynamic_key: str | None = None) -> None:
+                   resolution: float, command=None, dynamic_key: str | None = None) -> tk.Frame:
             row = tk.Frame(parent, bg=card); row.pack(fill="x", pady=1)
             tk.Label(row, text=label, width=11, anchor="w", fg="#8192b0", bg=card).pack(side="left")
             def commit() -> None:
@@ -919,10 +924,13 @@ class RenderWindow:
                 widget.configure(text=(f"{number:.{precision}f}".rstrip("0").rstrip(".")
                                        if precision else f"{number:g}"))
             variable.trace_add("write", refresh); refresh()
+            return row
 
         brand = tk.Frame(side, bg=panel_bg); brand.pack(fill="x", padx=13, pady=(13, 2))
         tk.Label(brand, text="RIOptiX", fg=text_fg, bg=panel_bg, font=("Segoe UI", 17, "bold")).pack(side="left")
-        tk.Label(brand, text="INFINITE VOYAGE", fg=cyan, bg=panel_bg, font=("Consolas", 8)).pack(side="left", padx=9, pady=(7, 0))
+        self.brand_mode_label = tk.Label(brand, text="INFINITE VOYAGE", fg=cyan, bg=panel_bg,
+                                         font=("Consolas", 8))
+        self.brand_mode_label.pack(side="left", padx=9, pady=(7, 0))
         language_box = ttk.Combobox(brand, textvariable=self.language_var, values=("中文", "English"),
                                     state="readonly", width=9)
         language_box.pack(side="right", pady=(1, 0)); language_box.bind("<<ComboboxSelected>>", self.apply_language)
@@ -937,7 +945,7 @@ class RenderWindow:
         self.scene_mode_box.pack(side="left", fill="x", expand=True)
         self.scene_mode_box.bind("<<ComboboxSelected>>", self.on_scene_mode_changed)
 
-        galaxy_panel = section("星系参数  /  GALAXY", False)
+        galaxy_panel = section("星系参数  /  GALAXY", True)
         tk.Label(galaxy_panel, text="Beltoforion 密度波 · 真实尺度(pc) · RIOptiX 3D 辉光",
                  fg="#58718e", bg=card, anchor="w", font=("Microsoft YaHei UI", 8)).pack(
                      fill="x", pady=(0, 4))
@@ -987,6 +995,8 @@ class RenderWindow:
         slider(galaxy_panel, "HII 区数量", self.galaxy_hii_var, 0, 10_000, 100,
                self.regenerate_galaxy)
         slider(galaxy_panel, "密度波速度", self.galaxy_pattern_var, -.10, .10, .002,
+               self.schedule_preview)
+        slider(galaxy_panel, "恒星轨道速度", self.galaxy_orbit_speed_var, 0, 4, .1,
                self.schedule_preview)
         galaxy_flags = tk.Frame(galaxy_panel, bg=card); galaxy_flags.pack(fill="x", pady=(5, 0))
         ttk.Checkbutton(galaxy_flags, text="暗物质", variable=self.galaxy_dark_matter_var,
@@ -1072,6 +1082,33 @@ class RenderWindow:
         ttk.Checkbutton(flags, text="halo 标记", variable=self.halo_marker_var,
                         command=self.schedule_preview).pack(side="left", padx=12)
 
+        galaxy_visual = section("星系观测  /  GALAXY VIEW", True)
+        tk.Label(galaxy_visual,
+                 text="星族物理色 · 稳定密度波 · 可见闭合恒星轨道",
+                 fg="#58718e", bg=card, anchor="w", font=("Microsoft YaHei UI", 8)).pack(
+                     fill="x", pady=(0, 4))
+        slider(galaxy_visual, "恒星点大小", self.point_var, .4, 3.0, .05,
+               dynamic_key="ptsize")
+        slider(galaxy_visual, "不透明度", self.opacity_var, .05, 1, .01,
+               dynamic_key="opacity")
+        slider(galaxy_visual, "可视距离", self.view_var, 20, 200, 2,
+               dynamic_key="viewrange")
+        slider(galaxy_visual, "ISO", self.iso_var, 1, 400, 1, dynamic_key="iso")
+        slider(galaxy_visual, "光斑锐度", self.glow_sharpness_var, 1, 10, .1,
+               dynamic_key="glowsharp")
+        slider(galaxy_visual, "弥散盘辉光", self.far_glow_var, 0, 2.0, .05,
+               dynamic_key="farglow")
+        slider(galaxy_visual, "辉光强度", self.bloom_strength_var, 0, 1.5, .05,
+               dynamic_key="bloomstrength")
+        slider(galaxy_visual, "辉光半径", self.bloom_radius_var, 0, 1, .05,
+               dynamic_key="bloomradius")
+        slider(galaxy_visual, "辉光阈值", self.bloom_threshold_var, 0, 1, .01,
+               dynamic_key="bloomthreshold")
+        slider(galaxy_visual, "高光压缩", self.highlight_compression_var, .5, 3, .05,
+               dynamic_key="highlightcompression")
+        slider(galaxy_visual, "锐化", self.sharpen_var, 0, 1.5, .05,
+               dynamic_key="sharpen")
+
         colors = section("颜色  /  COLOR", False)
         self.color_bar = tk.Canvas(colors, height=24, bg="#03070c", highlightbackground="#263951", highlightthickness=1)
         self.color_bar.pack(fill="x", pady=(1, 6)); self.color_bar.bind("<Configure>", lambda _event: self.draw_color_bar())
@@ -1119,10 +1156,13 @@ class RenderWindow:
                                           ("粒子数据", self.data_var, self.choose_data),
                                           ("视频保存", self.output_var, self.choose_output)):
             path_row = tk.Frame(output, bg=card); path_row.pack(fill="x", pady=(0, 5))
+            if label == "粒子数据":
+                self.particle_data_row = path_row
             tk.Label(path_row, text=label, width=11, anchor="w", fg="#8192b0", bg=card).pack(side="left")
             ttk.Entry(path_row, textvariable=variable, width=31).pack(side="left", fill="x", expand=True)
             ttk.Button(path_row, text="选择…", width=7, command=chooser).pack(side="left", padx=(5, 0))
         backend_row = tk.Frame(output, bg=card); backend_row.pack(fill="x", pady=(0, 6))
+        self.output_backend_row = backend_row
         tk.Label(backend_row, text="渲染后端", width=11, anchor="w", fg="#8192b0", bg=card).pack(side="left")
         ttk.Combobox(backend_row, textvariable=self.backend_var, values=("optix", "cuda"),
                      state="readonly", width=14).pack(side="left")
@@ -1233,7 +1273,41 @@ class RenderWindow:
                  fg="#58718e", bg=card, anchor="w", font=("Microsoft YaHei UI", 8)).pack(fill="x", pady=(5, 0))
         self.log = tk.Text(side, height=5, bg="#080c12", fg="#7787a3", relief="flat", font=("Consolas", 8))
         self.log.pack(fill="both", expand=True, padx=10, pady=10); self.log.configure(state="disabled")
+        self.sidebar_sections = {
+            "scene": scene_panel.master, "galaxy": galaxy_panel.master,
+            "camera": camera_panel.master, "display": display.master,
+            "galaxy_visual": galaxy_visual.master, "colors": colors.master,
+            "periodic": periodic.master, "halo": halo_panel.master,
+            "path": path_panel.master, "output": output.master,
+            "controller": controller_panel.master,
+        }
+        self.apply_scene_ui_layout()
         self.apply_language(persist=False)
+
+    def apply_scene_ui_layout(self) -> None:
+        """Show a scene-specific control stack without rebuilding its widgets."""
+        if not hasattr(self, "sidebar_sections"):
+            return
+        galaxy = self.is_galaxy_mode()
+        order = (("scene", "galaxy", "camera", "galaxy_visual", "output", "controller")
+                 if galaxy else
+                 ("scene", "camera", "display", "colors", "periodic", "halo", "path",
+                  "output", "controller"))
+        for box in self.sidebar_sections.values():
+            box.pack_forget()
+        for name in order:
+            self.sidebar_sections[name].pack(
+                fill="x", padx=10, pady=(9, 0), before=self.log)
+        if hasattr(self, "particle_data_row"):
+            if galaxy:
+                self.particle_data_row.pack_forget()
+            elif not self.particle_data_row.winfo_manager():
+                self.particle_data_row.pack(
+                    fill="x", pady=(0, 5), before=self.output_backend_row)
+        self.brand_mode_label.configure(
+            text="GALACTIC DYNAMICS" if galaxy else "INFINITE VOYAGE",
+            fg="#ffb13b" if galaxy else "#55d7ff",
+        )
 
     @staticmethod
     def _smooth(a: float, b: float, value: float) -> float:
@@ -1594,6 +1668,7 @@ class RenderWindow:
             self.active_scene_mode = next_scene
             self.gamepad_hud_index = 0
         galaxy = next_scene == "程序化星系"
+        self.apply_scene_ui_layout()
         self.invalidate_preview_cache(reload_particles=True)
         self.galaxy_metadata = None
         self.galaxy_data_key = None
@@ -2095,6 +2170,7 @@ class RenderWindow:
             "preview_width_cap": self.realtime_preview_width_cap(),
             "galaxy_mode": galaxy_mode, "galaxy_time": galaxy_time,
             "galaxy_pattern_speed": self.galaxy_pattern_var.get(),
+            "galaxy_orbit_speed": self.galaxy_orbit_speed_var.get(),
         }
 
     @staticmethod
@@ -2708,6 +2784,7 @@ class RenderWindow:
                 ("基础温度", self.galaxy_temperature_var, (1000.0, 10000.0, 100.0)),
                 ("暗物质", self.galaxy_dark_matter_var, (False, True)),
                 ("密度波速度", self.galaxy_pattern_var, (-.10, .10, .002)),
+                ("恒星轨道速度", self.galaxy_orbit_speed_var, (0.0, 4.0, .1)),
                 ("动态旋转", self.galaxy_animate_var, (False, True)),
             ]
             items[3:3] = galaxy_items

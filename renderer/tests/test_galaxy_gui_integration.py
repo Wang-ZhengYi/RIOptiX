@@ -35,10 +35,21 @@ def main() -> None:
             assert len(window.realtime_points) > 300_000
             assert set(np.unique(window.galaxy_metadata[:, 0]).tolist()) == {0.0, 1.0, 2.0, 3.0}
             assert "particles" in window.galaxy_count_label.cget("text")
+            assert window.sidebar_sections["galaxy"].winfo_manager() == "pack"
+            assert window.sidebar_sections["galaxy_visual"].winfo_manager() == "pack"
+            assert not window.sidebar_sections["display"].winfo_manager()
+            assert not window.sidebar_sections["halo"].winfo_manager()
+            assert not window.particle_data_row.winfo_manager()
+            assert window.galaxy_orbit_speed_var.get() > 0
             image = window.current_preview_image()
             assert image is not None
             pixels = np.asarray(image)
             assert pixels.max() > 80 and pixels.mean() > .01
+            luminous = pixels.max(axis=2) > 18
+            red_population = luminous & (pixels[:, :, 0] > pixels[:, :, 2] * 1.12)
+            blue_population = luminous & (pixels[:, :, 2] > pixels[:, :, 0] * 1.12)
+            assert np.count_nonzero(red_population) > 20
+            assert np.count_nonzero(blue_population) > 20
             assert window.gpu_preview_fps >= 30.0
             result["fps"] = window.gpu_preview_fps
             result["mean"] = float(pixels.mean())
