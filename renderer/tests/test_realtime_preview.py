@@ -82,6 +82,37 @@ assert np.allclose(rebuilt_right, transport_right, atol=1e-6)
 assert abs(RenderWindow.wrap_camera_roll(181.0) + 179.0) < 1e-9
 assert abs(RenderWindow.wrap_camera_roll(-181.0) - 179.0) < 1e-9
 
+# Keyboard and XInput feed this same six-degree-of-freedom integrator.  Verify
+# its vertical translation follows a rolled camera frame instead of world Y.
+class _Var:
+    def __init__(self, value): self.value = value
+    def get(self): return self.value
+    def set(self, value): self.value = value
+
+
+pilot = RenderWindow.__new__(RenderWindow)
+pilot.mode = "idle"
+pilot.gamepad_invert_x_var = _Var(False)
+pilot.gamepad_invert_y_var = _Var(False)
+pilot.gamepad_look_sensitivity_var = _Var(1.0)
+pilot.gamepad_move_sensitivity_var = _Var(1.0)
+pilot.gamepad_look_acceleration_var = _Var(.25)
+pilot.gamepad_move_acceleration_var = _Var(.20)
+pilot.gamepad_look_boost_var = _Var(2.0)
+pilot.gamepad_move_boost_var = _Var(2.0)
+pilot.cam_roll_var = _Var(90.0)
+pilot._test_camera = (0.0, 0.0, 1.0)
+pilot._test_target = (0.0, 0.0, 0.0)
+pilot.camera_values = lambda: (pilot._test_camera, pilot._test_target)
+def _capture_camera(camera, target, _schedule):
+    pilot._test_camera, pilot._test_target = camera, target
+pilot.set_camera_values = _capture_camera
+pilot.interactive_camera_changed = lambda: None
+pilot.cancel_native_preview = lambda: None
+pilot.apply_camera_motion(0.0, 0.0, 0.0, 0.0, 1.0, 0.0, .1)
+assert pilot._test_camera[0] < -.04
+assert abs(pilot._test_camera[1]) < 1e-7
+
 # HUD D-pad values change once on the physical edge, then repeat after a
 # deliberate hold and accelerate without leaving queued input after release.
 repeat_window = RenderWindow.__new__(RenderWindow)

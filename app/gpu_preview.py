@@ -132,11 +132,11 @@ vec2 ellipsePosition(vec4 elements, float phaseOffset) {
 }
 
 float orbitalPhase(float sourceVelocity) {
-    // The physical rotation curve controls ordering (fast centre, slow edge),
-    // while the UI scale maps it to an observable 30--120 second revolution.
-    float response = clamp((sourceVelocity-.20)/3.25, 0.0, 1.0);
-    float rate = mix(6.28318530718/120.0, 6.28318530718/30.0, response);
-    rate *= uGalaxyOrbitSpeed;
+    // Preserve the physical velocity ratio instead of flattening it into a
+    // saturated UI range.  Because sourceVelocity contains the configured
+    // physical time step, that control now changes motion continuously too.
+    float physicalScale = sqrt(max(sourceVelocity, .0001)/.20);
+    float rate = (6.28318530718/120.0) * physicalScale * uGalaxyOrbitSpeed;
     // Split time into 1024-second chunks.  All terms stay small enough for
     // stable float precision over long sessions without a visible wrap jump.
     float phase = rate*uGalaxyOrbitClock.x;

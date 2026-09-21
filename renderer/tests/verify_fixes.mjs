@@ -57,8 +57,11 @@ assert(gpuPreviewSource.includes("ellipsePosition") && gpuPreviewSource.includes
 assert(!gpuPreviewSource.includes("uPass < .5") && !gpuPreviewSource.includes("orbitHarmonic"), "visual passes still use mismatched galaxy geometry");
 assert(gpuPreviewSource.includes("gasHalo") && gpuPreviewSource.includes("excitationCore") && gpuPreviewSource.includes("float shell"), "transparent layered HII gas glow is missing");
 assert(!gpuPreviewSource.includes("galactic.z - uPatternSpeed"), "galaxy preview still accumulates destructive differential shear");
-assert(galaxySource.includes("beta = -a * np.float32(p.angular_offset)"), "Beltoforion radial orbit tilt is missing");
+assert(galaxySource.includes("beta = _orbit_tilt(a, p)") && galaxySource.includes("return -np.asarray(radius, np.float32) * np.float32(p.angular_offset)"), "Beltoforion radial orbit tilt is missing");
 assert(galaxySource.includes("rng.uniform(0.0, 2.0 * np.pi"), "galaxy particles are not uniformly phased around their ellipses");
+assert(galaxySource.includes("arm_index = rng.integers") && galaxySource.includes("p.pitch_angle_deg") && galaxySource.includes("p.arm_strength"), "galaxy arm controls are not connected to material placement");
+assert(galaxySource.includes("_temperature_scale(p)") && galaxySource.includes("_medium_temperature_bias(p)"), "galaxy base temperature is not connected to stars and media");
+assert(gpuPreviewSource.includes("sqrt(max(sourceVelocity") && !gpuPreviewSource.includes("float response = clamp((sourceVelocity"), "galaxy time step is flattened by the preview shader");
 assert(guiSource.includes("adaptive_preview_profile") && guiSource.includes("del quality, interactive"), "motion/refined preview parity is missing");
 assert(guiSource.includes('"high_detail"') && guiSource.includes("point_budget = 750_000 if high_detail") && guiSource.includes("Image.Resampling.LANCZOS"), "high-detail free-camera refinement is missing");
 assert(guiSource.includes('"fast_upscale": False') && guiSource.includes('"motion_mode": False'), "motion preview still changes render quality");
@@ -100,6 +103,8 @@ assert(guiSource.includes("gamepad_stick_boost_buttons") && guiSource.includes("
 assert(guiSource.includes("visible == self.gpu_surface_visible") && guiSource.includes("if repeated_pressed:"), "GPU HUD redraw coalescing is missing");
 assert(guiSource.includes("camera_local_basis") && guiSource.includes("up[index] * vertical") && guiSource.includes("_rotate_vector"), "camera-local six-degree-of-freedom controls are missing");
 assert(guiSource.includes("camera_roll_from_basis") && guiSource.includes("Transport the complete camera frame"), "left-stick orientation is still reconstructed from world axes");
+assert(guiSource.includes("poll_keyboard_camera") && guiSource.includes("apply_camera_motion") && guiSource.includes("self.apply_camera_motion(lx, ly, rx, ry"), "keyboard and gamepad do not share one flight model");
+assert(guiSource.includes("yaw = -dx * .0032") && guiSource.includes("dy * .0032"), "mouse galaxy inspection sensitivity was not reduced");
 assert(!guiSource.includes("self.preview_badge") && !guiSource.includes("self.interaction_hint"), "obsolete preview corner overlays are still visible");
 assert(guiSource.includes("update_preview_hud") && guiSource.includes("'GPU' if gpu else 'CPU'") && guiSource.includes("preview_hud_last_update"), "single throttled upper-left engine/FPS HUD is missing");
 assert(guiSource.includes("Persistent items avoid invalidating") && guiSource.includes("GPU realtime reads all visual values as uniforms"), "setting changes can still rebuild the WGL surface");

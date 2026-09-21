@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import sys
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -91,6 +92,40 @@ class GalaxySceneTests(unittest.TestCase):
         ))
         self.assertGreater(float(np.median(with_halo.metadata[:, 2])),
                            float(np.median(no_halo.metadata[:, 2])))
+
+    def test_visual_controls_have_observable_scene_effects(self) -> None:
+        """Guard against UI controls silently becoming decorative again."""
+        base = generate_galaxy(self.parameters)
+        star = base.metadata[:, 0] == STAR
+        dust = base.metadata[:, 0] == DUST
+
+        hotter = generate_galaxy(replace(self.parameters, base_temperature=9000))
+        self.assertGreater(float(np.median(hotter.metadata[star, 1])),
+                           float(np.median(base.metadata[star, 1])) + .04)
+
+        faster = generate_galaxy(replace(self.parameters, time_step_years=300000))
+        self.assertGreater(float(np.median(faster.metadata[:, 2])),
+                           float(np.median(base.metadata[:, 2])) * 2.5)
+
+        larger_dust = generate_galaxy(replace(self.parameters, dust_render_size=130))
+        self.assertGreater(float(np.median(larger_dust.metadata[dust, 3])),
+                           float(np.median(base.metadata[dust, 3])) * 1.45)
+
+        thicker = generate_galaxy(replace(self.parameters, disk_sigma=900))
+        base_disc = base.metadata[:, 0] != HII
+        thick_disc = thicker.metadata[:, 0] != HII
+        self.assertGreater(float(np.std(thicker.positions[thick_disc, 1])),
+                           float(np.std(base.positions[base_disc, 1])) * 1.7)
+
+        # Arm count, pitch and strength must alter material placement while all
+        # particles continue to carry valid closed elliptical orbit elements.
+        for changed in (
+                replace(self.parameters, arms=4),
+                replace(self.parameters, pitch_angle_deg=29),
+                replace(self.parameters, arm_strength=.95)):
+            scene = generate_galaxy(changed)
+            self.assertGreater(float(np.mean(np.abs(scene.positions - base.positions))), .01)
+            self.assertTrue(np.isfinite(scene.orbits).all())
 
 
 if __name__ == "__main__":

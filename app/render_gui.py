@@ -111,7 +111,7 @@ ZH_EN = {
     "摄像机  /  CAMERA": "CAMERA", "位置 X/Y/Z": "Position X/Y/Z", "目标 X/Y/Z": "Target X/Y/Z",
     "FOV(横)°": "FOV (horizontal) °", "焦段(mm)": "Focal (mm)", "翻滚°": "Roll °", "跳转": "Apply", "读取当前": "Read current",
     "上帝视角": "God view", "halo 近景": "Halo close-up", "＋设为关键帧": "+ Add keyframe",
-    "清空自定义": "Clear custom", "W/A/S/D 平移 · Ctrl/Shift 升降 · ↑↓←→ 转视角 · Q/E 翻滚": "W/A/S/D pan · Ctrl/Shift lift · Arrows look · Q/E roll",
+    "清空自定义": "Clear custom", "W/A/S/D 移动 · Ctrl/Shift 升降 · ↑↓←→ 转视角 · Q/E 翻滚 · Z/C 加速": "W/A/S/D move · Ctrl/Shift lift · Arrows look · Q/E roll · Z/C boost",
     "显示参数  /  DISPLAY": "DISPLAY", "渲染模式": "Render mode", "网页一致": "Web parity",
     "结构点大小": "Structure size", "光斑锐度": "Glow sharpness", "远景辉光增强": "Far glow boost",
     "采样率": "Sampling", "点大小": "Point size", "暗化尺度": "Dark scale", "亮度下限": "Brightness floor",
@@ -578,6 +578,8 @@ class RenderWindow:
         self.gamepad_dpad_repeat_mask = 0
         self.gamepad_dpad_repeat_started = 0.0
         self.gamepad_dpad_repeat_last = 0.0
+        self.keyboard_pressed: set[str] = set()
+        self.keyboard_last_poll = time.monotonic()
         self.position_menu_open = False
         self.position_menu_index = 0
         self.path_recording = False
@@ -617,6 +619,7 @@ class RenderWindow:
         self.request_realtime_preview(immediate=True)
         self.root.after(100, self.poll)
         self.root.after(16, self.poll_gamepad)
+        self.root.after(16, self.poll_keyboard_camera)
 
     def controller_variables(self) -> dict[str, tk.Variable]:
         values: dict[str, tk.Variable] = {
@@ -809,6 +812,8 @@ class RenderWindow:
             widget.bind("<Button-5>", lambda event: self.zoom_camera(event, -120))
             widget.bind("<Button-1>", lambda _event, target=widget: target.focus_set(), add="+")
             widget.bind("<KeyPress>", self.camera_keypress)
+            widget.bind("<KeyRelease>", self.camera_keyrelease)
+            widget.bind("<FocusOut>", lambda _event: self.keyboard_pressed.clear())
 
         bind_preview_input(self.preview)
         bind_preview_input(self.gpu_surface)
@@ -1037,7 +1042,7 @@ class RenderWindow:
         ttk.Button(key_buttons, text="清空自定义", command=self.clear_camera_keyframes).pack(side="left", padx=4)
         self.camera_keyframe_label = tk.Label(key_buttons, text="0 个", fg="#55d7ff", bg=card, font=("Consolas", 8))
         self.camera_keyframe_label.pack(side="left", padx=5)
-        tk.Label(camera_panel, text="W/A/S/D 平移 · Ctrl/Shift 升降 · ↑↓←→ 转视角 · Q/E 翻滚",
+        tk.Label(camera_panel, text="W/A/S/D 移动 · Ctrl/Shift 升降 · ↑↓←→ 转视角 · Q/E 翻滚 · Z/C 加速",
                  fg="#58718e", bg=card, anchor="w", font=("Microsoft YaHei UI", 8)).pack(fill="x", pady=(5, 0))
 
         display = section("显示参数  /  DISPLAY")
@@ -2468,21 +2473,23 @@ class RenderWindow:
         forward, right, up = self.camera_local_basis(
             tuple(target[i] - camera[i] for i in range(3)), self.cam_roll_var.get())
         if self.drag_mode == "orbit":
-            yaw = -dx * .006
+            # A slower angular response makes dense galaxy structure much
+            # easier to inspect without a one-pixel movement becoming a jump.
+            yaw = -dx * .0032
             moved_offset = self._rotate_vector(offset, up, yaw)
             pitch_axis = self._rotate_vector(right, up, yaw)
-            moved_offset = self._rotate_vector(moved_offset, pitch_axis, dy * .006)
+            moved_offset = self._rotate_vector(moved_offset, pitch_axis, dy * .0032)
             moved = tuple(target[index] + moved_offset[index] for index in range(3))
             moved_forward = self._norm(tuple(-value for value in moved_offset))
             transported_right = self._norm(pitch_axis)
             self.cam_roll_var.set(self.camera_roll_from_basis(moved_forward, transported_right))
             self.set_camera_values(moved, target, False)
         elif self.drag_mode == "pan":
-            scale = radius * .0015
+            scale = radius * .0009
             shift = tuple((-dx*right[i] + dy*up[i]) * scale for i in range(3))
             self.set_camera_values(tuple(camera[i]+shift[i] for i in range(3)), tuple(target[i]+shift[i] for i in range(3)), False)
         else:
-            factor = math.exp(dy * .008)
+            factor = math.exp(dy * .0045)
             moved = tuple(target[i] + offset[i] * factor for i in range(3))
             self.set_camera_values(moved, target, False)
         self.interactive_camera_changed()
@@ -2500,30 +2507,39 @@ class RenderWindow:
         self.interactive_camera_changed()
 
     def camera_keypress(self, event) -> None:
-        if self.mode == "render": return
-        if self.mode == "preview": self.cancel_native_preview()
-        key = event.keysym.lower(); camera, target = self.camera_values()
-        forward, right, up = self.camera_local_basis(
-            tuple(target[i]-camera[i] for i in range(3)), self.cam_roll_var.get())
-        distance = math.sqrt(sum((camera[i]-target[i])**2 for i in range(3))) or 1.0; step = max(.25, distance*.04)
-        shift = (0.0, 0.0, 0.0)
-        if key == "w": shift=tuple(forward[i]*step for i in range(3))
-        elif key == "s": shift=tuple(-forward[i]*step for i in range(3))
-        elif key == "a": shift=tuple(-right[i]*step for i in range(3))
-        elif key == "d": shift=tuple(right[i]*step for i in range(3))
-        elif key in ("shift_l","shift_r"): shift=tuple(up[i]*step for i in range(3))
-        elif key in ("control_l","control_r"): shift=tuple(-up[i]*step for i in range(3))
-        elif key in ("q","e"):
-            self.cam_roll_var.set(max(-180.0,min(180.0,self.cam_roll_var.get()+(-3 if key=="q" else 3)))); self.apply_camera_inputs(); return
-        elif key in ("left","right","up","down"):
-            self.drag_mode="orbit"; self.drag_origin=(0,0); self.drag_camera,self.drag_target=camera,target
-            class Point: pass
-            point=Point(); point.x=(-10 if key=="left" else 10 if key=="right" else 0); point.y=(-10 if key=="up" else 10 if key=="down" else 0)
-            self.drag_camera_view(point); self.end_camera_drag(); return
-        elif key == "space": self.toggle_timeline_playback(); return
-        else: return
-        self.set_camera_values(tuple(camera[i]+shift[i] for i in range(3)), tuple(target[i]+shift[i] for i in range(3)), False)
-        self.interactive_camera_changed()
+        if self.mode == "render":
+            return
+        key = event.keysym.lower()
+        if key == "space" and key not in self.keyboard_pressed:
+            self.keyboard_pressed.add(key)
+            self.toggle_timeline_playback()
+            return
+        if key in {"w", "a", "s", "d", "q", "e", "up", "down", "left", "right",
+                   "shift_l", "shift_r", "control_l", "control_r", "z", "c"}:
+            self.keyboard_pressed.add(key)
+
+    def camera_keyrelease(self, event) -> None:
+        self.keyboard_pressed.discard(event.keysym.lower())
+
+    def poll_keyboard_camera(self) -> None:
+        """Feed keyboard state into the same local-frame flight model as XInput."""
+        if self.closing:
+            return
+        now = time.monotonic()
+        dt = min(.05, max(.001, now - self.keyboard_last_poll))
+        self.keyboard_last_poll = now
+        keys = self.keyboard_pressed
+        if keys and self.mode != "render" and not self.gamepad_hud_open and not self.position_menu_open:
+            axis = lambda positive, negative: float(any(k in keys for k in positive)) - float(any(k in keys for k in negative))
+            look_x = axis(("right",), ("left",))
+            look_y = axis(("up",), ("down",))
+            move_x = axis(("d",), ("a",))
+            move_y = axis(("w",), ("s",))
+            vertical = axis(("shift_l", "shift_r"), ("control_l", "control_r"))
+            roll = axis(("e",), ("q",))
+            self.apply_camera_motion(look_x, look_y, move_x, move_y, vertical, roll, dt,
+                                     look_boost="z" in keys, move_boost="c" in keys)
+        self.root.after(min(16, self.preview_refresh_ms()), self.poll_keyboard_camera)
 
     def initialize_gamepad(self) -> None:
         for library in ("xinput1_4.dll", "xinput1_3.dll", "xinput9_1_0.dll"):
@@ -2870,8 +2886,6 @@ class RenderWindow:
                                     self.gamepad_right_deadzone_var.get(), curve)
         if self.gamepad_swap_sticks_var.get():
             lx, ly, rx, ry = rx, ry, lx, ly
-        if self.gamepad_invert_x_var.get(): lx = -lx
-        if self.gamepad_invert_y_var.get(): ly = -ly
         trigger_deadzone = self.gamepad_trigger_deadzone_var.get()
         vertical = (self.trigger_value(pad.bRightTrigger, trigger_deadzone) -
                     self.trigger_value(pad.bLeftTrigger, trigger_deadzone))
@@ -2881,32 +2895,49 @@ class RenderWindow:
             if pad.bRightTrigger >= 140: buttons |= XINPUT_RT_VIRTUAL
         roll_axis = self.gamepad_roll_axis(
             buttons, self.binding_code("roll_left"), self.binding_code("roll_right"))
-        if max(abs(lx), abs(ly), abs(rx), abs(ry), abs(vertical), abs(roll_axis)) < .015:
+        look_click, move_click = self.gamepad_stick_boost_buttons(
+            bool(self.gamepad_swap_sticks_var.get()))
+        self.apply_camera_motion(lx, ly, rx, ry, vertical, roll_axis, dt,
+                                 look_boost=bool(buttons & look_click),
+                                 move_boost=bool(buttons & move_click))
+
+    def apply_camera_motion(self, look_x: float, look_y: float,
+                            move_x: float, move_y: float, vertical: float,
+                            roll_axis: float, dt: float, *,
+                            look_boost: bool = False, move_boost: bool = False) -> None:
+        """Apply one controller-independent six-degree-of-freedom camera step.
+
+        Mouse-free keyboard flight and XInput both use this function, which
+        guarantees that movement, elevation, roll and looking are evaluated in
+        the camera's current rolled frame rather than in world coordinates.
+        """
+        if self.gamepad_invert_x_var.get():
+            look_x = -look_x
+        if self.gamepad_invert_y_var.get():
+            look_y = -look_y
+        if max(abs(look_x), abs(look_y), abs(move_x), abs(move_y),
+               abs(vertical), abs(roll_axis)) < .015:
             return
         if self.mode == "preview":
             self.cancel_native_preview()
         camera, target = self.camera_values()
         forward = self._norm(tuple(target[index] - camera[index] for index in range(3)))
         look_distance = max(.1, math.sqrt(sum((target[index] - camera[index]) ** 2 for index in range(3))))
-        look_push = min(1.0, math.hypot(lx, ly))
-        move_push = min(1.0, math.sqrt(rx * rx + ry * ry + vertical * vertical))
+        look_push = min(1.0, math.hypot(look_x, look_y))
+        move_push = min(1.0, math.sqrt(move_x * move_x + move_y * move_y + vertical * vertical))
         look_sensitivity = max(.2, min(3.0, self.gamepad_look_sensitivity_var.get()))
         look_sensitivity *= 1.0 + max(0.0, self.gamepad_look_acceleration_var.get()) * look_push * look_push
         move_sensitivity = max(.2, min(3.0, self.gamepad_move_sensitivity_var.get()))
         move_sensitivity *= 1.0 + max(0.0, self.gamepad_move_acceleration_var.get()) * move_push * move_push
-        # Stick-click boost follows the physical stick. If stick functions are
-        # swapped, L3 accelerates movement and R3 accelerates looking.
-        look_click, move_click = self.gamepad_stick_boost_buttons(
-            bool(self.gamepad_swap_sticks_var.get()))
-        if buttons & look_click:
+        if look_boost:
             look_sensitivity *= max(1.0, min(4.0, self.gamepad_look_boost_var.get()))
-        if buttons & move_click:
+        if move_boost:
             move_sensitivity *= max(1.0, min(4.0, self.gamepad_move_boost_var.get()))
         current_roll = self.wrap_camera_roll(
             self.cam_roll_var.get() + roll_axis * 58.0 * look_sensitivity * dt)
         forward, right, up = self.camera_local_basis(forward, current_roll)
-        yaw_angle = -lx * 1.55 * look_sensitivity * dt
-        pitch_angle = -ly * 1.35 * look_sensitivity * dt
+        yaw_angle = -look_x * 1.55 * look_sensitivity * dt
+        pitch_angle = -look_y * 1.35 * look_sensitivity * dt
         # Transport the complete camera frame around its own up/right axes.
         # Reconstructing from forward + unchanged Euler roll here would snap
         # the frame back toward world Y after every stick sample.
@@ -2917,7 +2948,7 @@ class RenderWindow:
         right = self._norm(self._cross(forward, up))
         current_roll = self.camera_roll_from_basis(forward, right)
         move_speed = max(.5, min(80.0, look_distance * .48)) * move_sensitivity * dt
-        shift = tuple((forward[index] * ry + right[index] * rx + up[index] * vertical) * move_speed
+        shift = tuple((forward[index] * move_y + right[index] * move_x + up[index] * vertical) * move_speed
                       for index in range(3))
         moved_camera = tuple(camera[index] + shift[index] for index in range(3))
         moved_target = tuple(moved_camera[index] + forward[index] * look_distance for index in range(3))
