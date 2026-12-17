@@ -32,8 +32,9 @@ function fft3(re,im,n,inverse=false){
   }
   if(inverse)for(let i=0;i<size;i++){re[i]/=size;im[i]/=size;}
 }
-function za(mode,seed=42,catalog=null,n=64){
-  if(n<4||n>64||(n&(n-1)))throw Error("网格必须是 4–64 的二次幂");
+function za(mode,seed=42,catalog=null,n=64,box=200){
+  if(!Number.isInteger(n)||n<4||n>128||(n&(n-1)))throw Error("网格必须是 4–128 的二次幂");
+  if(!Number.isFinite(box)||box<1||box>10000)throw Error("盒长范围：1–10000 Mpc/h");
   const count=n**3,field=new Float64Array(count),imag=new Float64Array(count);
   const data=new Float32Array(count*12);
   const random=()=>((seed=Math.imul(seed,1664525)+1013904223>>>0)+.5)/4294967296;
@@ -69,7 +70,10 @@ function za(mode,seed=42,catalog=null,n=64){
     const x=freq[i%n],y=freq[Math.floor(i/n)%n],z=freq[Math.floor(i/n/n)];
     const k2=x*x+y*y+z*z;
     // Illustrative red spectrum or smoothed input; remove DC and Nyquist planes.
-    let filter=mode==="web"?(1+k2/9)**(-.55)*Math.exp(-k2/650):
+    // k = 2π m/L in h/Mpc. Keep spectral scales fixed at the 200 Mpc/h reference.
+    const physicalK2=k2*(tau/box)**2;
+    const refK2=physicalK2*(200/tau)**2;
+    let filter=mode==="web"?(1+refK2/9)**(-.55)*Math.exp(-refK2/650):
       mode==="catalog"?Math.exp(-.5*k2*(tau/n)**2):1;
     if(!k2||Math.max(Math.abs(x),Math.abs(y),Math.abs(z))===n/2)filter=0;
     field[i]*=filter;imag[i]*=filter;

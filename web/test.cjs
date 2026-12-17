@@ -27,3 +27,13 @@ assert.deepEqual(za("web",7,null,16),za("web",7,null,16));
 assert.throws(()=>za("catalog"));
 assert(za("catalog",42,particles(bin,true),16).every(Number.isFinite));
 console.log("ZA plane wave, seed and tracer tests OK");
+assert.throws(()=>za("web",42,null,48));
+assert.throws(()=>za("web",42,null,32,0));
+assert.throws(()=>za("web",42,null,32,NaN));
+assert.notDeepEqual(za("web",42,null,16,100),za("web",42,null,16,500));
+for(const n of [16,32,64,128]){
+  const field=za("web",42,null,n,250);
+  assert.equal(field.length,12*n**3);
+  assert(field.every(Number.isFinite));
+  console.log(n,"grid OK");
+}

@@ -1,5 +1,9 @@
 # Changelog
 
+## Web preview 0.3.0
+
+- 快速 ZA 支持配置盒长和粒子网格，显示网格间距。
+
 ## Web preview 0.2.0
 
 - 新增快速 ZA、指定塌缩结构、星表密度模板及 GPU 增长动画。

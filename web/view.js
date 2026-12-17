@@ -42,8 +42,12 @@ function start(){
   }
   $("growth").oninput=$("slice").oninput=values;
   values();
-  $("sim").onclick=$("seed").onchange=$("structure").onchange=()=>{
-    try{load(za($("structure").value,+$("seed").value,catalog),true,true);}
+  $("sim").onclick=$("seed").onchange=$("structure").onchange=$("grid").onchange=$("box").onchange=()=>{
+    try{
+      const n=+$("grid").value,box=+$("box").value;
+      load(za($("structure").value,+$("seed").value,catalog,n,box),true,true);
+      $("spacing").textContent=n+"³ · Δx = "+(box/n).toPrecision(5)+" Mpc/h";
+    }
     catch(err){$("info").textContent=err.message;}
   };
   $("disk").onclick=()=>load(galaxy(),false);

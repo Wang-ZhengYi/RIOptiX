@@ -26,10 +26,15 @@ button:hover,.load:hover{background:#215062}output{float:right}
 <option value="web">随机宇宙网</option><option value="sheet">片状塌缩</option>
 <option value="filament">丝状塌缩</option><option value="node">节点塌缩</option>
 <option value="catalog" disabled>已导入星表 · 近似</option></select></label>
+<label>盒长 L (Mpc/h) <input id="box" type="number" min="1" max="10000" step="any" required value="200" style="width:85px"></label>
+<label>网格 / 粒子数 <select id="grid">
+<option value="16">16³</option><option value="32">32³</option>
+<option value="64" selected>64³</option><option value="128">128³ · 高内存</option></select></label>
 <label>随机种子 <input type="number" id="seed" value="42" style="width:90px"></label>
+<small id="spacing"></small>
 <label>增长因子 D <output id="factor"></output><input id="growth" type="range" min="0" max="1.5" step=".001" value="1"></label>
 <label>切片厚度 <output id="width"></output><input id="slice" type="range" min=".02" max="1" step=".01" value=".25"></label>
-<small>64³ · 周期盒 · 一阶近似，非 N 体</small>
+<small>周期盒 · 一阶近似，非 N 体</small>
 </div>
 <button id="pause">暂停</button><button id="home">复位</button><button id="save">PNG</button>
 <div id="controls"></div>
