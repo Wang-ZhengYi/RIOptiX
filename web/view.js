@@ -4,8 +4,10 @@ const canvas=document.querySelector("canvas");
 function start(){
   const gpu=renderer(canvas),s={},keys=new Set();
   let pitch,yaw,d,pos,time=0,playing=true,web=false,dirty=true;
+  let sim=false,catalog=null;
   function reset(){
     pitch=.8;yaw=.3;d=2.85;pos=[0,0,0];dirty=true;
+    if(sim){pitch=yaw=0;d=2.4;}
   }
   reset();
   for(const [id,name,min,max,val] of [
@@ -23,11 +25,27 @@ function start(){
     input.oninput();
     $("controls").append(label);
   }
-  function load(data,isWeb){
+  function load(data,isWeb,isSim=false){
+    sim=isSim;
+    $("panel").hidden=!sim;
     web=isWeb;gpu.upload(data);time=0;reset();
-    $("info").textContent=(web?"宇宙网":"星系")+" · "+(data.length/12).toLocaleString()+" 粒子";
-    for(const id of ["stars","gas","dust","speed","pause","dm"])$(id).disabled=web;
+    $("info").textContent=(sim?"ZA 模拟":web?"宇宙网":"星系")+" · "+(data.length/12).toLocaleString()+" 粒子";
+    for(const id of ["stars","gas","dust","speed","dm"])$(id).parentElement.hidden=web;
+    $("pause").disabled=web&&!sim;
+    playing=!web;
+    $("pause").textContent=playing?"暂停":"播放";
   }
+  function values(){
+    s.growth=+$("growth").value;s.slice=+$("slice").value;
+    $("factor").value=s.growth.toFixed(3);
+    $("width").value=Math.round(s.slice*100)+"%";dirty=true;
+  }
+  $("growth").oninput=$("slice").oninput=values;
+  values();
+  $("sim").onclick=$("seed").onchange=$("structure").onchange=()=>{
+    try{load(za($("structure").value,+$("seed").value,catalog),true,true);}
+    catch(err){$("info").textContent=err.message;}
+  };
   $("disk").onclick=()=>load(galaxy(),false);
   $("disk").click();
   $("file").onchange=async e=>{
@@ -37,12 +55,18 @@ function start(){
     try{
       const bin=/\.bin$/i.test(file.name);
       if(file.size>(bin?256:32)*1048576)throw Error("超出预览上限：BIN 256 MiB，文本 32 MiB");
-      load(particles(await file.arrayBuffer(),bin),true);
+      catalog=particles(await file.arrayBuffer(),bin);
+      $("structure").lastElementChild.disabled=false;
+      $("structure").value="catalog";
+      load(catalog,true);
     }catch(err){$("info").textContent=err.message;}
   };
   $("dm").onchange=()=>{time=0;dirty=true;};
   $("home").onclick=reset;
-  $("pause").onclick=()=>{playing=!playing;$("pause").textContent=playing?"暂停":"继续";};
+  $("pause").onclick=()=>{
+    if(sim&&!playing&&(s.growth>=1.5||$("pause").textContent==="播放"))s.growth=0;
+    playing=!playing;$("pause").textContent=playing?"暂停":"继续";
+  };
   canvas.onpointerdown=e=>canvas.setPointerCapture(e.pointerId);
   canvas.onpointermove=e=>{
     if(!canvas.hasPointerCapture(e.pointerId))return;
@@ -68,6 +92,12 @@ function start(){
     const step=(plus,minus)=>Number(keys.has("Key"+plus))-Number(keys.has("Key"+minus));
     for(let j=0;j<3;j++)pos[j]+=dt*d*.5*(step("D","A")*m[j*3]+step("E","Q")*m[j*3+1]+step("S","W")*m[j*3+2]);
     if(!web&&playing)time+=dt*s.speed;
+    if(sim&&playing){
+      s.growth=Math.min(1.5,s.growth+dt*.15);
+      $("growth").value=s.growth;
+      $("factor").value=s.growth.toFixed(3);
+      if(s.growth>=1.5){playing=false;$("pause").textContent="重播";}
+    }
     gpu.draw(m,pos,d,time,$("dm").checked,s);
     dirty=false;
   }
@@ -80,7 +110,7 @@ function start(){
     });
   };
   function frame(now){
-    if(dirty||keys.size||(!web&&playing&&s.speed)){
+    if(dirty||keys.size||(playing&&(sim||(!web&&s.speed)))){
       draw(Math.min(.1,(now-last)/1000));frames++;
     }
     last=now;

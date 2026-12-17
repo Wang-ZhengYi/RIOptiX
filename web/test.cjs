@@ -15,3 +15,15 @@ new Float32Array(bin,4).set([1,2,3,1,3,2,3,1]);
 assert.deepEqual(particles(bin,true),csv("z,y,x\n3,2,1\n3,2,3"));
 assert.throws(()=>particles(bin.slice(0,34),true));
 console.log("Web model and import OK");
+const {za}=require("./za.js");
+const sheet=za("sheet",42,null,16);
+for(let i=0;i<16**3;i++){
+  const expected=Math.sin(2*Math.PI*(i%16+.5)/16)/(2*Math.PI);
+  assert(Math.abs(sheet[12*i+4]-expected)<1e-6);
+  assert.equal(Math.abs(sheet[12*i+5]),0);
+  assert.equal(Math.abs(sheet[12*i+6]),0);
+}
+assert.deepEqual(za("web",7,null,16),za("web",7,null,16));
+assert.throws(()=>za("catalog"));
+assert(za("catalog",42,particles(bin,true),16).every(Number.isFinite));
+console.log("ZA plane wave, seed and tracer tests OK");

@@ -23,6 +23,7 @@ function renderer(canvas){
     uniform vec3 target;
     uniform vec4 camera;
     uniform vec4 flux;
+    uniform vec2 growth;
     out vec4 color;
     void main(){
       float k=meta.w;
@@ -31,6 +32,10 @@ function renderer(canvas){
       vec2 a=orbit.xy*vec2(cos(t),sin(t));
       vec2 p=mat2(cos(b),sin(b),-sin(b),cos(b))*a;
       vec3 world=k==4.?orbit.xyz:vec3(p.x,meta.x,p.y);
+      if(k==5.){
+        world=2.*fract(orbit.xyz+.5+growth.x*meta.xyz)-1.;
+        if(abs(world.z)>growth.y){gl_Position=vec4(2.,2.,2.,1.);gl_PointSize=1.;color=vec4(0.);return;}
+      }
       vec3 v=basis*(world-target);
       float d=camera.x-v.z;
       float scale=camera.y/max(.01,d);
@@ -38,7 +43,10 @@ function renderer(canvas){
       float size=clamp(1.6+pop.y*.7+scale*.001,1.8,7.);
       vec3 star=mix(vec3(1.,.66,.39),vec3(.28,.54,1.),pop.x);
       color=vec4(star*pop.y*.52*flux.x,0.);
-      if(k==4.){
+      if(k==5.){
+        size=clamp(1.8+scale*.007,2.,14.);
+        color=vec4(.048,.16,.34,0.);
+      }else if(k==4.){
         size=clamp(2.+scale*.005,2.,20.);
         color=vec4(.17,.43,.83,0.)*pop.y*.48;
       }else if(k>0.){
@@ -77,6 +85,7 @@ function renderer(canvas){
   const loc=(p,n)=>gl.getUniformLocation(p,n);
   const [basis,target,camera,flux]=["basis","target","camera","flux"].map(n=>loc(points,n));
   const grade=loc(resolve,"grade");
+  const growth=loc(points,"growth");
   const tex=gl.createTexture(),fb=gl.createFramebuffer();
   const hdr=gl.getExtension("EXT_color_buffer_float")||gl.getExtension("EXT_color_buffer_half_float");
   gl.bindTexture(gl.TEXTURE_2D,tex);
@@ -109,6 +118,7 @@ function renderer(canvas){
       gl.uniformMatrix3fv(basis,false,m);
       gl.uniform3fv(target,pos);
       gl.uniform4f(camera,d,.95*h,time,+dm);
+      gl.uniform2f(growth,s.growth,s.slice);
       gl.uniform4f(flux,s.stars,s.gas,s.dust,h/w);
       gl.drawArrays(gl.POINTS,0,count);
       gl.disable(gl.BLEND);

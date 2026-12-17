@@ -3,6 +3,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>RIOptiX · Orbit</title>
 <style>
+[hidden]{display:none!important}
 *{box-sizing:border-box} body{margin:0;background:#050910;color:#deecf8;font:14px system-ui}
 main{display:grid;grid-template-columns:minmax(0,1fr) 275px;height:100dvh}
 section{position:relative} canvas{position:absolute;width:100%;height:100%;touch-action:none;cursor:grab}
@@ -19,9 +20,20 @@ button:hover,.load:hover{background:#215062}output{float:right}
 <aside><small>RIOptiX / WEB · 01</small><h1>轨道观测台</h1>
 <p id="info" role="status">准备 GPU…</p>
 <button id="disk">旋涡星系</button><label class="load">导入宇宙网<input hidden type="file" id="file" accept=".bin,.csv,.tsv,.txt"></label>
+<button id="sim">宇宙学模拟 · 快速 ZA</button>
+<div id="panel" hidden>
+<label>给定结构 <select id="structure">
+<option value="web">随机宇宙网</option><option value="sheet">片状塌缩</option>
+<option value="filament">丝状塌缩</option><option value="node">节点塌缩</option>
+<option value="catalog" disabled>已导入星表 · 近似</option></select></label>
+<label>随机种子 <input type="number" id="seed" value="42" style="width:90px"></label>
+<label>增长因子 D <output id="factor"></output><input id="growth" type="range" min="0" max="1.5" step=".001" value="1"></label>
+<label>切片厚度 <output id="width"></output><input id="slice" type="range" min=".02" max="1" step=".01" value=".25"></label>
+<small>64³ · 周期盒 · 一阶近似，非 N 体</small>
+</div>
+<button id="pause">暂停</button><button id="home">复位</button><button id="save">PNG</button>
 <div id="controls"></div>
 <label><input id="dm" type="checkbox" checked> 暗物质晕 · 旋转曲线</label>
-<button id="pause">暂停</button><button id="home">复位</button><button id="save">PNG</button>
 <p>拖动环绕 · 滚轮缩放<br>WASD 平移和前进后退 · QE 升降<br>仅本地读取 BIN 或 XYZ 表格</p>
 </aside></main>
-<script src="model.js"></script><script src="gpu.js"></script><script src="view.js"></script></html>
+<script src="model.js"></script><script src="za.js"></script><script src="gpu.js"></script><script src="view.js"></script></html>
