@@ -1,5 +1,9 @@
 # Changelog
 
+## Web preview 0.1.0
+
+- 新增独立 WebGL 2 星系与粒子场查看器及 macOS Safari 启动器。Windows 版本号不变。
+
 本项目遵循语义化版本。
 
 ## 1.8.5 - 2026-09-21

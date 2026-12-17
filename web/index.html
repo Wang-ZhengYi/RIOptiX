@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RIOptiX · Orbit</title>
+<style>
+*{box-sizing:border-box} body{margin:0;background:#050910;color:#deecf8;font:14px system-ui}
+main{display:grid;grid-template-columns:minmax(0,1fr) 275px;height:100dvh}
+section{position:relative} canvas{position:absolute;width:100%;height:100%;touch-action:none;cursor:grab}
+aside{background:#0d1622;padding:24px;overflow:auto;border-left:1px solid #233044}
+h1{margin:0;font-size:25px} small,output{color:#72ded4;letter-spacing:1px}
+p{color:#97acc3;line-height:1.7} label{display:block;margin:15px 0}
+input{accent-color:#72ded4} input[type=range]{display:block;width:100%}
+button,.load{cursor:pointer;border:1px solid #365165;border-radius:7px;background:#142639;color:inherit;padding:9px;margin:3px;display:inline-block}
+button:hover,.load:hover{background:#215062}output{float:right}
+#hud{position:absolute;top:12px;left:16px;pointer-events:none;font:12px monospace}
+@media(max-width:700px){main{grid-template-columns:100%;grid-template-rows:55% 45%}}
+</style>
+<main><section><canvas></canvas><small id="hud"></small></section>
+<aside><small>RIOptiX / WEB · 01</small><h1>轨道观测台</h1>
+<p id="info" role="status">准备 GPU…</p>
+<button id="disk">旋涡星系</button><label class="load">导入宇宙网<input hidden type="file" id="file" accept=".bin,.csv,.tsv,.txt"></label>
+<div id="controls"></div>
+<label><input id="dm" type="checkbox" checked> 暗物质晕 · 旋转曲线</label>
+<button id="pause">暂停</button><button id="home">复位</button><button id="save">PNG</button>
+<p>拖动环绕 · 滚轮缩放<br>WASD 平移和前进后退 · QE 升降<br>仅本地读取 BIN 或 XYZ 表格</p>
+</aside></main>
+<script src="model.js"></script><script src="gpu.js"></script><script src="view.js"></script></html>

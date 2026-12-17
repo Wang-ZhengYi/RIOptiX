@@ -1,0 +1,17 @@
+const assert=require("node:assert/strict");
+const {galaxy,particles,omega}=require("./model.js");
+const a=galaxy(1000);
+assert.deepEqual(a,galaxy(1000));
+assert(a.every(Number.isFinite));
+assert.equal(a.length,31000*12);
+assert(omega(13000,true)>omega(13000,false));
+assert(Math.abs(omega(8000,true)*8000*3.08567758129e13/31557600e6-220)<.001);
+const csv=s=>particles(new TextEncoder().encode(s),false);
+assert.throws(()=>csv("a,b,c\n1,2,3"));
+assert.throws(()=>csv("x,y,z\n1,,2"));
+const bin=new ArrayBuffer(36);
+new Int32Array(bin)[0]=2;
+new Float32Array(bin,4).set([1,2,3,1,3,2,3,1]);
+assert.deepEqual(particles(bin,true),csv("z,y,x\n3,2,1\n3,2,3"));
+assert.throws(()=>particles(bin.slice(0,34),true));
+console.log("Web model and import OK");

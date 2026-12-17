@@ -1,5 +1,7 @@
 # RIOptiX
 
+**平台入口** · Windows CUDA/OptiX 见下文；[macOS 与 WebGL 2 离线预览](web/README.md) 可直接打开 `web/index.html`，或使用 [Mac 启动器](macos/RIOptiX.command)。
+
 RIOptiX 是面向暗物质大尺度结构与程序化三维星系的 Windows CUDA/OptiX 桌面渲染器。它提供中文/英文科技风格 GUI、Blender 式交互相机、Xbox 手柄控制、CSV 路径录制、路径感知 LOD、HDR10 视频、原生 WGL GPU 实时预览，以及 OptiX 失败时的 CUDA 回退。
 
 本仓库是从 `Roaming_the_inifinite` 拆分出的独立私有项目；GUI、原生渲染后端、安装器、测试和默认预设均在本仓库内维护，不依赖原综合项目的目录结构。
